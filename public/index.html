@@ -1665,21 +1665,39 @@ async function openProjectPrestarts(id) {
   }
 }
 
-const navNames=['go','home','openProjectFolder','jobSwmsPage','openProjectPrestarts','office','officeReset','pickEmployee','pickFolder','pickWeek','pickJob','timesheet','docket','openDocket','submissionsHistory','viewRecord','plantPage','openPlant','prestartForm','serviceTracker','servicePlant','addPlant','editTargets','qualificationPage','qualificationForm','viewLicence','formsPage','assignForm','completeForm','formEvidence','toolboxPage','newTalk','openTalk','projectCompliance','complianceProject','manageSafety','manageEmployees','editEmployee','accountPage','managementPayroll','managementArchives','pendingTimesheets','adminTimesheet'];
+const navNames=['go','home','crewProjectsPage','openCrewProject','openJobSwms','swmsPage','notificationsPage','costingPage','costJobView','costJobForm','costRateForm','machineCostPage','personalDetails','openEmployeeArchive','officeJobSwms','openProjectFolder','jobSwmsPage','openProjectPrestarts','office','officeReset','pickEmployee','pickFolder','pickWeek','pickJob','timesheet','docket','openDocket','submissionsHistory','viewRecord','plantPage','openPlant','prestartForm','serviceTracker','servicePlant','addPlant','editTargets','qualificationPage','qualificationForm','viewLicence','formsPage','assignForm','completeForm','formEvidence','toolboxPage','newTalk','openTalk','projectCompliance','complianceProject','manageSafety','manageEmployees','editEmployee','accountPage','managementPayroll','managementArchives','pendingTimesheets','adminTimesheet'];
 function navOfficeState(){return {mode:officeMode,user:officeUser,folder:officeFolder,week:officeWeek,job:officeJob}}
 function navRestoreOffice(o){if(!o)return;officeMode=o.mode;officeUser=o.user;officeFolder=o.folder;officeWeek=o.week;officeJob=o.job}
-function navRoot(n,a){return n==='home'||(n==='go'&&a[0]==='home')}
-function navRecord(n,a){let root=navRoot(n,a);let route={n,a,office:navOfficeState(),session:navSession,depth:root?0:navDepth+1};if(!navCurrent){route.depth=0;window.history.replaceState({sweNav:route},'')}else if(root){route.depth=navDepth+1;window.history.pushState({sweNav:route},'')}else if(n===navCurrent.n&&JSON.stringify(a)===JSON.stringify(navCurrent.a)&&JSON.stringify(route.office)===JSON.stringify(navCurrent.office)){route.depth=navDepth;window.history.replaceState({sweNav:route},'')}else window.history.pushState({sweNav:route},'');navCurrent=route;navDepth=route.depth;navDirty=false}
+function navWrite(route,replace=false){
+  window.history[replace?'replaceState':'pushState']({sweNav:route},'');
+  navCurrent=route;
+  navDepth=route.depth;
+  navDirty=false;
+}
+function navRecord(n,a){
+  const route={n,a,office:navOfficeState(),session:navSession,depth:navDepth+1};
+  if(!navCurrent){
+    // Reserve an entry below Home so the phone's Back button can stay in Crew Hub.
+    if(history.state?.sweBackHome!==true)history.replaceState({sweBackHome:true},'');
+    route.depth=0;
+    navWrite(route);
+    return;
+  }
+  const sameView=n===navCurrent.n&&JSON.stringify(a)===JSON.stringify(navCurrent.a)
+    &&JSON.stringify(route.office)===JSON.stringify(navCurrent.office);
+  if(sameView)route.depth=navDepth;
+  navWrite(route,sameView);
+}
 for(const n of navNames){if(typeof window[n]!=='function')continue;const fn=window[n];navOriginals[n]=fn;window[n]=function(...a){let outer=!navBusy&&!navReplay&&!!me;if(outer)navRecord(n,a);navBusy++;try{return fn.apply(this,a)}finally{navBusy--}}}
 document.addEventListener('input',e=>{if(e.target.closest?.('#screen form'))navDirty=true});document.addEventListener('pointermove',e=>{if(e.buttons&&e.target.matches?.('#screen canvas'))navDirty=true});
-window.addEventListener('popstate',async e=>{if(!me)return;let route=e.state?.sweNav;if(!route||route.session!==navSession||!navOriginals[route.n]){navReplay=true;try{await navOriginals.go('home')}finally{navReplay=false}navCurrent=null;navRecord('go',['home']);return}if(navDirty&&navCurrent&&route.depth<navDepth&&!confirm('Go back? Any changes not saved may be lost.')){window.history.go(navDepth-route.depth);return}navDirty=false;navReplay=true;try{navRestoreOffice(route.office);await navOriginals[route.n](...route.a);navCurrent=route;navDepth=route.depth;window.scrollTo(0,0)}catch(err){notify(err.message,true);await navOriginals.go('home');navCurrent=null;navRecord('go',['home'])}finally{navReplay=false}});
+window.addEventListener('popstate',async e=>{if(!me)return;if(e.state?.sweBackHome&&navCurrent?.depth===0){navWrite(navCurrent);return}let route=e.state?.sweNav;if(!route||route.session!==navSession||!navOriginals[route.n]){navReplay=true;try{await navOriginals.go('home')}finally{navReplay=false}navCurrent=null;navRecord('go',['home']);return}if(navDirty&&navCurrent&&route.depth<navDepth&&!confirm('Go back? Any changes not saved may be lost.')){window.history.go(navDepth-route.depth);return}navDirty=false;navReplay=true;try{navRestoreOffice(route.office);await navOriginals[route.n](...route.a);navCurrent=route;navDepth=route.depth;window.scrollTo(0,0)}catch(err){notify(err.message,true);await navOriginals.go('home');navCurrent=null;navRecord('go',['home'])}finally{navReplay=false}});
 const navStart=start;start=async function(){navSession++;navCurrent=null;navDepth=0;navDirty=false;return navStart()};
 const navLogout=logout;logout=async function(){await navLogout();navSession++;navCurrent=null;navDepth=0;navDirty=false;window.history.replaceState(null,'')};
 
 (async()=>{try{me=await api('/me');await start()}catch{login()}})();if('serviceWorker'in navigator)navigator.serviceWorker.register('/service-worker.js').catch(()=>{});
 const xeroReturn=new URLSearchParams(location.search).get('xero');
 if(xeroReturn){
-  history.replaceState(null,'',location.pathname+location.hash);
+  history.replaceState(history.state,'',location.pathname+location.hash);
   notify(xeroReturn==='connected'
     ?'Xero authorised. Reopen your project and select your Xero organisation.'
     :'Xero connection failed. Reopen your project and try again.',xeroReturn!=='connected');
