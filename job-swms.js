@@ -2,7 +2,7 @@ import { completedSwmsPdf } from './swms-pdf.js';
 
 export const swmsFields = ['site','contractor','date','supervisor','emergency','hazards','controls'];
 
-export function registerJobSwms({app,db,auth,manager,fail}) {
+export function registerJobSwms({app,db,auth,manager,fail,validFormPdf}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS job_swms (
       id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES catalog(id),
@@ -119,6 +119,16 @@ export function registerJobSwms({app,db,auth,manager,fail}) {
   app.post('/api/job-swms',auth,manager,route((req,res)=>{
     const {jobId,documentId,required,projectName}=req.body;
     res.json(start.immediate(jobId,documentId,required===true,req.user.id,projectName));
+  }));
+  const uploadForProject=db.transaction(({jobId,title,pdf,required},userId)=>{
+    if(typeof title!=='string'||!title.trim()||title.length>200||!validFormPdf(pdf)){
+      throw Error('Enter a title and choose a PDF up to 3 MB.');
+    }
+    const document=db.prepare('INSERT INTO swms_documents(title,pdf,uploaded_by) VALUES (?,?,?)').run(title.trim(),pdf,userId);
+    return start(jobId,Number(document.lastInsertRowid),required===true,userId);
+  });
+  app.post('/api/job-swms/upload',auth,manager,route((req,res)=>{
+    res.status(201).json(uploadForProject.immediate(req.body,req.user.id));
   }));
   app.get('/api/job-swms/:id',auth,route((req,res)=>{
     const row=assignment(req.params.id,req.user);

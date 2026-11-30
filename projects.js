@@ -1,0 +1,108 @@
+export function registerProjects({app, db, auth, manager, fail, docketQuantities}) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS project_folders (
+      job_id INTEGER PRIMARY KEY REFERENCES catalog(id),
+      safety_id INTEGER UNIQUE REFERENCES safety_projects(id),
+      notes TEXT NOT NULL DEFAULT '',
+      schedule TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE IF NOT EXISTS project_plans (
+      id INTEGER PRIMARY KEY,
+      job_id INTEGER NOT NULL REFERENCES catalog(id),
+      filename TEXT NOT NULL,
+      pdf BLOB NOT NULL,
+      uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS project_plans_job ON project_plans(job_id);
+    CREATE INDEX IF NOT EXISTS prestarts_project ON prestarts(project_id);
+  `);
+
+  const findJob = db.prepare("SELECT id,name,active FROM catalog WHERE kind='job' AND id=?");
+  const findFolder = db.prepare('SELECT * FROM project_folders WHERE job_id=?');
+  const findPlans = db.prepare('SELECT id,filename,uploaded_at FROM project_plans WHERE job_id=? ORDER BY id DESC');
+  const findPrestarts = db.prepare(`
+    SELECT p.id,p.created_at,p.hours,p.notes,p.checks,u.name AS employee,e.name AS equipment
+    FROM prestarts p JOIN users u ON u.id=p.user_id
+    LEFT JOIN equipment e ON e.id=p.equipment_id
+    WHERE p.project_id=? ORDER BY p.id DESC
+  `);
+  function withJob(req, res, callback) {
+    try {
+      const job = findJob.get(Number(req.params.id));
+      if (!job) return res.status(404).json({error:'Project not found'});
+      res.set('Cache-Control','no-store');
+      callback(job);
+    } catch (error) {
+      fail(res,error);
+    }
+  }
+  app.get('/api/project-folders/:id',auth,manager,(req,res)=>withJob(req,res,job=>{
+    const folder = findFolder.get(job.id);
+    const machines = [];
+    const rows = db.prepare(`
+      SELECT r.id,coalesce(r.week,r.date) AS week,r.status,r.data,u.name AS employee
+      FROM records r JOIN users u ON u.id=r.user_id
+      WHERE r.type='docket' AND r.status IN ('submitted','approved') ORDER BY r.week DESC,r.id DESC
+    `).all();
+    for (const row of rows) {
+      const {id,week,status,employee} = row;
+      const data = JSON.parse(row.data);
+      const matches = data.job_catalog_id
+        ? Number(data.job_catalog_id) === job.id
+        : String(data.job || '').trim().toLowerCase() === job.name.trim().toLowerCase();
+      if (!matches) continue;
+      for (const machine of docketQuantities(data.machines || [],'machine','hours')) {
+        if (machine.unit === 'hours') machines.push({id,week,status,employee,name:machine.name,hours:machine.qty});
+      }
+    }
+    const prestarts = folder?.safety_id ? findPrestarts.all(folder.safety_id).map(row=>{
+      const {checks,...details} = row;
+      return {...details,defects:JSON.parse(checks).filter(check=>check.result==='fail').map(check=>check.item)};
+    }) : [];
+    res.json({job,folder,machines,prestarts,plans:findPlans.all(job.id)});
+  }));
+
+  app.put('/api/project-folders/:id',auth,manager,(req,res)=>withJob(req,res,job=>{
+    const {notes,schedule} = req.body;
+    const safetyId = req.body.safety_id == null ? null : Number(req.body.safety_id);
+    if (typeof notes !== 'string' || typeof schedule !== 'string' || notes.length > 20000 || schedule.length > 20000) {
+      throw Error('Notes and schedule can each contain up to 20,000 characters.');
+    }
+    if (safetyId !== null && !db.prepare('SELECT 1 FROM safety_projects WHERE id=?').get(safetyId)) {
+      throw Error('Choose an existing pre-start project.');
+    }
+    const linked = db.prepare('SELECT job_id FROM project_folders WHERE safety_id=?').get(safetyId);
+    if (linked && linked.job_id !== job.id) throw Error('That pre-start project is already linked to another folder.');
+    if (!safetyId && !notes.trim() && !schedule.trim()) {
+      db.prepare('DELETE FROM project_folders WHERE job_id=?').run(job.id);
+    } else {
+      db.prepare(`
+        INSERT INTO project_folders(job_id,safety_id,notes,schedule) VALUES (?,?,?,?)
+        ON CONFLICT(job_id) DO UPDATE SET safety_id=excluded.safety_id,notes=excluded.notes,schedule=excluded.schedule
+      `).run(job.id,safetyId,notes,schedule);
+    }
+    res.json({ok:true});
+  }));
+
+  app.post('/api/project-folders/:id/plans',auth,manager,(req,res)=>withJob(req,res,job=>{
+    const {filename,pdf} = req.body;
+    if (typeof filename !== 'string' || !/^[^/\\\x00-\x1f]{1,195}\.pdf$/i.test(filename)) {
+      throw Error('Choose a PDF with a valid filename.');
+    }
+    if (typeof pdf !== 'string' || pdf.length > 7 * 1024 * 1024 * 4 / 3 + 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(pdf)) {
+      throw Error('Choose a PDF up to 7 MB.');
+    }
+    const bytes = Buffer.from(pdf,'base64');
+    if (bytes.length > 7 * 1024 * 1024 || bytes.subarray(0,5).toString() !== '%PDF-') {
+      throw Error('Choose a valid PDF up to 7 MB.');
+    }
+    const result = db.prepare('INSERT INTO project_plans(job_id,filename,pdf) VALUES (?,?,?)').run(job.id,filename,bytes);
+    res.json({id:result.lastInsertRowid});
+  }));
+
+  app.get('/api/project-folders/:id/plans/:planId',auth,manager,(req,res)=>withJob(req,res,job=>{
+    const plan = db.prepare('SELECT filename,pdf FROM project_plans WHERE job_id=? AND id=?').get(job.id,Number(req.params.planId));
+    if (!plan) return res.status(404).json({error:'Plan not found'});
+    res.attachment(plan.filename).send(plan.pdf);
+  }));
+}
