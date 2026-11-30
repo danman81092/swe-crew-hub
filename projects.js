@@ -61,7 +61,7 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
         description:data.description||'',
         machines:quantities(data.machines),
         materials:quantities(data.materials),
-        loads:(data.loads||[]).map(({date,material,tonnes,volumeM3})=>({date,material,tonnes,volumeM3}))
+        loads:(data.loads||[]).map(({date,material,tonnes,volumeM3,quantityUnit})=>({date,material,tonnes,volumeM3,quantityUnit}))
       }
     };
   }
@@ -94,7 +94,7 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
     for(const {id,data,employee} of drafts){
       const loads=data.loads||[];
       const weekEnd=new Date(Date.parse(week)+6*86400000).toISOString().slice(0,10);
-      if(loads.some(load=>!String(load.material||'').trim()||!(Number(load.tonnes)>0)||!/^\d{4}-\d{2}-\d{2}$/.test(load.date||'')||load.date<week||load.date>weekEnd)){
+      if(loads.some(load=>!String(load.material||'').trim()||!(Number(load.quantityUnit==='m3'?load.volumeM3:load.tonnes)>0)||!/^\d{4}-\d{2}-\d{2}$/.test(load.date||'')||load.date<week||load.date>weekEnd)){
         throw Error(employee+' has an incomplete load in this docket.');
       }
       if(!loads.length&&!data.photos?.length&&![...(data.machines||[]),...(data.materials||[])].some(item=>Number(item.qty)>0))continue;

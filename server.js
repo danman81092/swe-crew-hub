@@ -215,14 +215,15 @@ function docketQuantities(items,kind,defaultUnit){
 function docketLoadCost(load,r,rates){
   const name=String(load.material||'').trim();
   const tonnes=Number(load.tonnes);
+  const measuredQuantity=Number(load.quantityUnit==='m3'?load.volumeM3:load.tonnes);
   const day=String(load.date||'');
-  if(!name||!Number.isFinite(tonnes)||tonnes<=0||!/^\d{4}-\d{2}-\d{2}$/.test(day))return null;
+  if(!name||!Number.isFinite(measuredQuantity)||measuredQuantity<=0||!/^\d{4}-\d{2}-\d{2}$/.test(day))return null;
   const enteredRate=load.rate==null||String(load.rate).trim()===''?NaN:Number(load.rate);
   const hasRate=Number.isFinite(enteredRate)&&enteredRate>=0;
   const volumeRate=rates.get(JSON.stringify(['material',costNorm(name),'m³']));
-  const unit=load.rateUnit==='m3'&&(hasRate||volumeRate!==undefined)?'m³':'tonnes';
+  const unit=load.quantityUnit==='m3'||(load.rateUnit==='m3'&&(hasRate||volumeRate!==undefined))?'m³':'tonnes';
   const qty=unit==='m³'?Number(load.volumeM3):tonnes;
-  const rate=hasRate?enteredRate:rates.get(JSON.stringify(['material',costNorm(name),unit]));
+  const rate=hasRate&&(load.rateUnit==='m3')===(unit==='m³')?enteredRate:rates.get(JSON.stringify(['material',costNorm(name),unit]));
   const validQuantity=Number.isFinite(qty)&&qty>0;
   return {day,kind:'material',name,unit,qty:validQuantity?qty:0,rate:rate??null,
     amount:rate!==undefined&&validQuantity?qty*rate:null,
@@ -233,7 +234,7 @@ function readJobCosting(id){let j=db.prepare('SELECT j.*,c.name FROM costing_job
 const matchesProject=d.job_catalog_id?Number(d.job_catalog_id)===j.catalog_id:matchesName;
 if(matchesProject){
   machineHours.push(...docketQuantities(d.machines||[],'machine','hours'));
-  const loads=docketQuantities((d.loads||[]).map(load=>({name:load.material,qty:load.tonnes})),'material','tonnes');
+  const loads=docketQuantities((d.loads||[]).map(load=>({name:load.material,qty:load.quantityUnit==='m3'?load.volumeM3:load.tonnes,unit:load.quantityUnit==='m3'?'m³':'tonnes'})),'material','tonnes');
   const materials=(d.materials||[]).filter(item=>!loads.length||!item.fromCartage);
   materialQuantities.push(...docketQuantities(materials,'material','tonnes'),...loads);
 }
