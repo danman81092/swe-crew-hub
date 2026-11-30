@@ -1,6 +1,6 @@
 import { prestartPdf } from './prestart-pdf.js';
 
-export function registerProjects({app, db, auth, manager, fail, docketQuantities}) {
+export function registerProjects({app, db, auth, manager, fail, docketQuantities, renameCatalogProject}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS project_folders (
       job_id INTEGER PRIMARY KEY REFERENCES catalog(id),
@@ -19,12 +19,13 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
     CREATE INDEX IF NOT EXISTS prestarts_project ON prestarts(project_id);
   `);
 
-  const createProject = db.transaction(({name: rawName, client_id: clientId, client_name: rawClientName})=>{
+  function projectName(rawName) {
     const name = typeof rawName === 'string' ? rawName.trim() : '';
     if (!name || name.length > 200) throw Error('Enter a project name of up to 200 characters.');
-    if (db.prepare("SELECT 1 FROM catalog WHERE kind='job' AND trim(name)=? COLLATE NOCASE").get(name)) {
-      throw Error('A project with this name already exists.');
-    }
+    return name;
+  }
+
+  function projectClient(clientId, rawClientName) {
     let client;
     if (clientId != null) {
       client = db.prepare('SELECT id,active FROM safety_clients WHERE id=?').get(clientId);
@@ -35,6 +36,15 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
       if (!client) client = {id:db.prepare('INSERT INTO safety_clients(name) VALUES (?)').run(clientName).lastInsertRowid,active:1};
     }
     if (!client?.active) throw Error('Choose an active client / contractor.');
+    return client;
+  }
+
+  const createProject = db.transaction(({name: rawName, client_id: clientId, client_name: rawClientName})=>{
+    const name = projectName(rawName);
+    if (db.prepare("SELECT 1 FROM catalog WHERE kind='job' AND trim(name)=? COLLATE NOCASE").get(name)) {
+      throw Error('A project with this name already exists.');
+    }
+    const client = projectClient(clientId,rawClientName);
     const existing = db.prepare('SELECT id,active FROM safety_projects WHERE client_id=? AND name=? COLLATE NOCASE').get(client.id,name);
     if (existing && (!existing.active || db.prepare('SELECT 1 FROM project_folders WHERE safety_id=?').get(existing.id))) {
       throw Error('This client already has an archived or linked pre-start project with that name.');
@@ -158,7 +168,7 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
       const {checks,...details} = row;
       return {...details,defects:JSON.parse(checks).filter(check=>check.result==='fail').map(check=>check.item)};
     }) : [];
-    const costing = db.prepare('SELECT id FROM costing_jobs WHERE catalog_id=?').get(job.id);
+    const costing = db.prepare('SELECT id,client FROM costing_jobs WHERE catalog_id=?').get(job.id);
     res.json({job,folder,machines,prestarts,costing,plans:findPlans.all(job.id)});
   }));
 
@@ -187,6 +197,46 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
     prestartPdf(job.name,check)
       .then(bytes=>res.type('application/pdf').send(Buffer.from(bytes)))
       .catch(error=>fail(res,error));
+  }));
+
+  const updateProjectIdentity = db.transaction((job,{name: rawName,client_name: rawClientName})=>{
+    const name = projectName(rawName);
+    const client = projectClient(null,rawClientName);
+    const folder = findFolder.get(job.id);
+    const findSafetyProject = db.prepare(
+      'SELECT id FROM safety_projects WHERE client_id=? AND trim(name)=? COLLATE NOCASE ORDER BY id LIMIT 1');
+    let safetyId = folder?.safety_id;
+    const target = findSafetyProject.get(client.id,name);
+    if (safetyId && target && target.id !== safetyId) {
+      throw Error('A pre-start project with this name already exists for this client / contractor.');
+    }
+    if (!safetyId) {
+      const legacy = findSafetyProject.get(client.id,job.name);
+      if (legacy && target && legacy.id !== target.id) {
+        throw Error('Both names already exist in the pre-start register. Choose a unique project name.');
+      }
+      safetyId = (legacy ?? target)?.id;
+      if (safetyId && db.prepare('SELECT 1 FROM project_folders WHERE safety_id=?').get(safetyId)) {
+        throw Error('This pre-start project is already linked to another project.');
+      }
+    }
+    if (safetyId) {
+      db.prepare('UPDATE safety_projects SET client_id=?,name=? WHERE id=?').run(client.id,name,safetyId);
+    } else {
+      safetyId = db.prepare('INSERT INTO safety_projects(client_id,name) VALUES (?,?)').run(client.id,name).lastInsertRowid;
+    }
+    renameCatalogProject(job.id,name);
+    db.prepare(`
+      INSERT INTO project_folders(job_id,safety_id) VALUES (?,?)
+      ON CONFLICT(job_id) DO UPDATE SET safety_id=excluded.safety_id
+    `).run(job.id,safetyId);
+    const {name: clientName} = db.prepare('SELECT name FROM safety_clients WHERE id=?').get(client.id);
+    db.prepare('UPDATE costing_jobs SET client=? WHERE catalog_id=?').run(clientName,job.id);
+  });
+
+  app.put('/api/project-folders/:id/identity',auth,manager,(req,res)=>withJob(req,res,job=>{
+    updateProjectIdentity.immediate(job,req.body);
+    res.json({ok:true});
   }));
 
   app.put('/api/project-folders/:id',auth,manager,(req,res)=>withJob(req,res,job=>{

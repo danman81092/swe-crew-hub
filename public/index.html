@@ -1565,9 +1565,20 @@ async function openProjectFolder(id) {
     if(!panel.isConnected)return;
     const {job,folder,machines,plans,prestarts,costing}=data;
     const safetyId=folder?.safety_id;
-    const safetyLabels=new Map(register.clients.map(client=>[client.id,client.name]));
+    const clientId=register.projects.find(item=>item.id===safetyId)?.client_id;
+    const linkedClient=register.clients.find(client=>client.id===clientId)?.name;
+    const clientName=linkedClient??costing?.client??'';
     panel.innerHTML=`
-      <h2>${esc(job.name)}</h2>${job.active?'':'<p>Archived project</p>'}
+      <h2>${esc(job.name)}</h2>
+      <p>${clientName?esc(clientName):'Client / Contractor not set'}</p>${job.active?'':'<p>Archived project</p>'}
+      <details id="edit-project"><summary>Edit Project</summary>
+        <form id="project-identity">
+          ${projectClientField('edit-project-client',register.clients)}
+          <label for="edit-project-name">Project Name</label>
+          <input id="edit-project-name" name="name" value="${esc(job.name)}" maxlength="200" required>
+          <button type="submit">Save changes</button>
+        </form>
+      </details>
       <div class="actions">
         <button class="alt" id="project-dockets">Job Dockets</button>
         ${costing?'<button class="alt" id="project-costing">View Job Costing</button>':job.active?'<button id="project-costing">Add to Job Costing</button>':''}
@@ -1606,6 +1617,24 @@ async function openProjectFolder(id) {
           <p>${check.defects.length?'Defects: '+esc(check.defects.join(', ')):'No defects recorded'}${check.notes?' · '+esc(check.notes):''}</p></div>`).join('')}
       </details>`;
 
+    const identityForm=panel.querySelector('#project-identity');
+    identityForm.elements.namedItem('client_name').value=clientName;
+    identityForm.onsubmit=async event=>{
+      event.preventDefault();
+      const button=identityForm.querySelector('button[type=submit]');
+      if(button.disabled)return;
+      const fields=Object.fromEntries(new FormData(identityForm));
+      button.disabled=true;
+      try {
+        await api('/project-folders/'+id+'/identity',{method:'PUT',body:JSON.stringify(fields)});
+        await refresh();
+        if(panel.isConnected)await openProjectFolder(id);
+        notify('Project updated');
+      } catch(error) {
+        notify(error.message,true);
+      } finally { button.disabled=false; }
+    };
+
     panel.querySelector('#project-dockets').onclick=()=>{
       officeMode='jobs';
       officeJob=job.name;
@@ -1614,8 +1643,7 @@ async function openProjectFolder(id) {
     const costingButton=panel.querySelector('#project-costing');
     if(costingButton)costingButton.onclick=()=>{
       if(costing)return costJobView(costing.id);
-      const clientId=register.projects.find(item=>item.id===safetyId)?.client_id;
-      return costJobForm(null,true,{...job,client:safetyLabels.get(clientId)});
+      return costJobForm(null,true,{...job,client:clientName});
     };
     const swmsForm=panel.querySelector('#project-swms-upload');
     if(swmsForm)swmsForm.onsubmit=async event=>{

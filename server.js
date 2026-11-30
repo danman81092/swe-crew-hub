@@ -183,15 +183,11 @@ function costNumber(x){if(x===''||x==null||!Number.isFinite(Number(x))||Number(x
 function costDate(x){if(!/^\d{4}-\d{2}-\d{2}$/.test(x||'')||!Number.isFinite(Date.parse(x)))throw Error('Enter a valid date');return x}
 app.get('/api/costing',auth,manager,(req,res)=>{res.set('Cache-Control','no-store');res.json({jobs:db.prepare('SELECT j.*,c.name,c.active FROM costing_jobs j JOIN catalog c ON c.id=j.catalog_id').all(),rates:db.prepare('SELECT * FROM costing_rates ORDER BY kind,name').all(),catalog:db.prepare("SELECT kind,name,unit FROM catalog WHERE kind IN ('machine','material') ORDER BY kind,name").all()})});
 app.post('/api/jobs/:id/lifecycle',auth,manager,(req,res)=>{try{let id=Number(req.params.id),action=req.body.action;if(!['archive','restore','delete'].includes(action))throw Error('Invalid action');db.transaction(()=>{let c=db.prepare("SELECT * FROM catalog WHERE kind='job' AND id=?").get(id);if(!c)throw Error('Job not found');if(action!=='delete'){db.prepare('UPDATE catalog SET active=? WHERE id=?').run(action==='restore'?1:0,id);return}let j=db.prepare('SELECT id FROM costing_jobs WHERE catalog_id=?').get(id);let used=db.prepare("SELECT data FROM records WHERE type='docket'").all().some(r=>{let d=JSON.parse(r.data);return Number(d.job_catalog_id)===id||costNorm(d.job)===costNorm(c.name)});const hasProjectRecords=db.prepare('SELECT 1 FROM project_folders WHERE job_id=? UNION ALL SELECT 1 FROM project_plans WHERE job_id=?').get(id,id);if(used||hasProjectRecords||db.prepare('SELECT 1 FROM job_swms WHERE job_id=? LIMIT 1').get(id)||j&&db.prepare('SELECT 1 FROM costing_extras WHERE job_id=? LIMIT 1').get(j.id))throw Error('This job has records. Archive it instead.');if(j)db.prepare('DELETE FROM costing_jobs WHERE id=?').run(j.id);db.prepare('DELETE FROM catalog WHERE id=?').run(id)})();res.json({ok:true})}catch(e){fail(res,e)}});
-function renameCostingProject(catalogId,name){
+function renameCatalogProject(catalogId,name){
   const previous=db.prepare('SELECT name FROM catalog WHERE id=?').get(catalogId);
   if(previous.name===name)return;
   const conflict=db.prepare("SELECT 1 FROM catalog WHERE kind='job' AND id<>? AND lower(trim(name))=lower(?)").get(catalogId,name);
   if(conflict)throw Error('A project with this name already exists.');
-  db.prepare(`
-    UPDATE safety_projects SET name=? WHERE id=(SELECT safety_id FROM project_folders WHERE job_id=?)
-      AND name=? COLLATE NOCASE
-  `).run(name,catalogId,previous.name);
   db.prepare("UPDATE catalog SET name=? WHERE id=?").run(name,catalogId);
   db.prepare(`
     UPDATE records SET data=json_set(data,'$.job',?,'$.job_catalog_id',?)
@@ -200,6 +196,15 @@ function renameCostingProject(catalogId,name){
       ELSE lower(trim(json_extract(data,'$.job')))=lower(trim(?))
     END
   `).run(name,catalogId,catalogId,previous.name);
+}
+function renameCostingProject(catalogId,name){
+  const previous = db.prepare('SELECT name FROM catalog WHERE id=?').get(catalogId);
+  if(previous.name===name)return;
+  renameCatalogProject(catalogId,name);
+  db.prepare(`
+    UPDATE safety_projects SET name=? WHERE id=(SELECT safety_id FROM project_folders WHERE job_id=?)
+      AND name=? COLLATE NOCASE
+  `).run(name,catalogId,previous.name);
 }
 app.post('/api/costing/job',auth,manager,(req,res)=>{try{let b=req.body,name=String(b.name||'').trim(),client=String(b.client||'').trim(),budget=costNumber(b.budget),margin=costNumber(b.margin),day=costDate(b.start_day);if(!name||!client||name.length>200||client.length>200||margin>100)throw Error('Invalid project details');let id=db.transaction(()=>{if(b.id){let j=db.prepare('SELECT * FROM costing_jobs WHERE id=?').get(b.id);if(!j)throw Error('Unknown job');renameCostingProject(j.catalog_id,name);db.prepare('UPDATE costing_jobs SET client=?,budget=?,margin=?,start_day=? WHERE id=?').run(client,budget,margin,day,j.id);return j.id}let c;if(b.catalog_id!=null){c=db.prepare("SELECT id FROM catalog WHERE kind='job' AND id=? AND active=1").get(b.catalog_id);if(!c)throw Error('Choose an active project');const existing=db.prepare('SELECT id FROM costing_jobs WHERE catalog_id=?').get(c.id);if(existing)return existing.id}else{c=db.prepare("SELECT id FROM catalog WHERE kind='job' AND name=?").get(name);if(c)db.prepare('UPDATE catalog SET active=1 WHERE id=?').run(c.id);else c={id:createProject({name,client_name:client})};}return db.prepare('INSERT INTO costing_jobs(catalog_id,client,budget,margin,start_day) VALUES (?,?,?,?,?)').run(c.id,client,budget,margin,day).lastInsertRowid})();res.json({id})}catch(e){fail(res,e)}});
 app.post('/api/costing/rate',auth,manager,(req,res)=>{try{let b=req.body,k=b.kind,n=costNorm(b.name),u=costUnit(b.unit);if(!['machine','material'].includes(k)||!n||!u||n.length>200)throw Error('Enter item and unit');db.prepare('INSERT INTO costing_rates VALUES (?,?,?,?) ON CONFLICT(kind,name,unit) DO UPDATE SET rate=excluded.rate').run(k,n,u,costNumber(b.rate));res.json({ok:true})}catch(e){fail(res,e)}});
@@ -274,7 +279,7 @@ app.post('/api/costing/approve-docket/:id',auth,manager,(req,res)=>{
   }catch(error){fail(res,error)}
 });
 
-const createProject = registerProjects({app,db,auth,manager,fail,docketQuantities});
+const createProject = registerProjects({app,db,auth,manager,fail,docketQuantities,renameCatalogProject});
 registerJobSwms({app,db,auth,manager,fail,validFormPdf,createProject});
 registerXero({app,db,auth,manager,readJobCosting});
 
