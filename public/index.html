@@ -918,7 +918,54 @@ const weekLabel=w=>{let d=new Date(w+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+6
 const recWeek=r=>weekOf(r.week||r.date);
 const mineDockets=()=>records.filter(r=>r.user_id===me.id&&r.type==='docket');
 const editable=r=>['draft','returned'].includes(r.status);
-function docket(){activeDocket=null;$('#screen').innerHTML='<section class="card hero"><h2>My weekly dockets</h2><p>One docket per job, Monday to Sunday.</p></section><section class="card"><button onclick="openDocket()">+ Create new docket</button>'+mineDockets().map(r=>'<div class="line row"><div><b>'+esc(r.data.job)+'</b><p>'+esc(weekLabel(recWeek(r)))+' · #'+r.id+'</p></div><span class="pill">'+esc(r.status)+'</span><button class="alt" onclick="'+(editable(r)||r.status==='submitted'?'openDocket':'viewRecord')+'('+r.id+')">'+(editable(r)?'Open draft':r.status==='submitted'?'Edit submitted docket':'View')+'</button></div>').join('')+'</section>'}
+function crewProjectDockets() {
+  const jobs=catalog.filter(item=>item.kind==='job');
+  $('#screen').innerHTML=`<section class="card">
+    <button class="alt" onclick="go('docket')">← My dockets</button>
+    <h2>Project dockets</h2>
+    <label for="crew-docket-project">Project</label>
+    <select id="crew-docket-project"><option value="">Select a project</option>
+      ${jobs.map(job=>`<option value="${job.id}">${esc(job.name)}</option>`).join('')}
+    </select>
+    <div id="crew-docket-results" aria-live="polite"></div>
+  </section>`;
+  const select=$('#crew-docket-project');
+  const results=$('#crew-docket-results');
+  select.onchange=async ()=>{
+    const projectId=select.value;
+    if(!projectId){results.innerHTML='';return}
+    results.textContent='Loading project dockets…';
+    try {
+      const {dockets}=await api('/project-dockets/'+projectId);
+      if(!results.isConnected||select.value!==projectId)return;
+      if(!dockets.length){results.textContent='No submitted dockets for this project.';return}
+      const weeks=[...new Set(dockets.map(docket=>docket.week))];
+      results.innerHTML=`<label for="crew-docket-week">Week</label>
+        <select id="crew-docket-week"><option value="">All weeks</option>
+          ${weeks.map(week=>`<option value="${esc(week)}">${esc(weekLabel(week))}</option>`).join('')}
+        </select><div id="crew-docket-summary"></div>`;
+      const weekSelect=results.querySelector('#crew-docket-week');
+      const summary=results.querySelector('#crew-docket-summary');
+      weekSelect.onchange=()=>{
+        const visible=dockets.filter(record=>!weekSelect.value||record.week===weekSelect.value);
+        const lines=visible.flatMap(docketQuantityLines);
+        summary.innerHTML=`<h3>Combined project totals</h3>${projectQuantityTables(lines)}
+          <details><summary>Daily totals</summary>${dailyQuantityTables(lines)}</details>
+          <h3>Crew dockets (${visible.length})</h3>
+          ${visible.map(record=>`<details class="line">
+            <summary>${esc(record.employee)} · ${esc(weekLabel(record.week))} · #${record.id}</summary>
+            ${record.data.description?`<p style="white-space:pre-wrap">${esc(record.data.description)}</p>`:''}
+            ${dailyQuantityTables(docketQuantityLines(record))}
+          </details>`).join('')}`;
+      };
+      weekSelect.onchange();
+    } catch(error) {
+      if(results.isConnected&&select.value===projectId)results.textContent=error.message;
+    }
+  };
+}
+
+function docket(){activeDocket=null;$('#screen').innerHTML='<section class="card hero"><h2>My weekly dockets</h2><p>One docket per job, Monday to Sunday.</p></section><section class="card"><div class="actions"><button onclick="openDocket()">+ Create new docket</button><button class="alt" onclick="crewProjectDockets()">Project dockets</button></div>'+mineDockets().map(r=>'<div class="line row"><div><b>'+esc(r.data.job)+'</b><p>'+esc(weekLabel(recWeek(r)))+' · #'+r.id+'</p></div><span class="pill">'+esc(r.status)+'</span><button class="alt" onclick="'+(editable(r)||r.status==='submitted'?'openDocket':'viewRecord')+'('+r.id+')">'+(editable(r)?'Open draft':r.status==='submitted'?'Edit submitted docket':'View')+'</button></div>').join('')+'</section>'}
 
 let cartageLoads=[];
 function addCartage(){let prev=cartageLoads.at(-1);cartageLoads.push({date:prev?.date||today(),material:prev?.material||'',supplier:prev?.supplier||'',tonnes:'',reference:''});renderCartage()}
@@ -1298,7 +1345,7 @@ async function openProjectPrestarts(id) {
   }
 }
 
-const navNames=['go','home','openProjectFolder','jobSwmsPage','openProjectPrestarts','office','officeReset','pickEmployee','pickFolder','pickWeek','pickJob','timesheet','docket','openDocket','submissionsHistory','viewRecord','plantPage','openPlant','prestartForm','serviceTracker','servicePlant','addPlant','editTargets','qualificationPage','qualificationForm','viewLicence','formsPage','assignForm','completeForm','formEvidence','toolboxPage','newTalk','openTalk','projectCompliance','complianceProject','manageSafety','manageEmployees','editEmployee','accountPage','managementPayroll','managementArchives','pendingTimesheets','adminTimesheet'];
+const navNames=['go','home','openProjectFolder','jobSwmsPage','openProjectPrestarts','office','officeReset','pickEmployee','pickFolder','pickWeek','pickJob','timesheet','docket','crewProjectDockets','openDocket','submissionsHistory','viewRecord','plantPage','openPlant','prestartForm','serviceTracker','servicePlant','addPlant','editTargets','qualificationPage','qualificationForm','viewLicence','formsPage','assignForm','completeForm','formEvidence','toolboxPage','newTalk','openTalk','projectCompliance','complianceProject','manageSafety','manageEmployees','editEmployee','accountPage','managementPayroll','managementArchives','pendingTimesheets','adminTimesheet'];
 function navOfficeState(){return {mode:officeMode,user:officeUser,folder:officeFolder,week:officeWeek,job:officeJob}}
 function navRestoreOffice(o){if(!o)return;officeMode=o.mode;officeUser=o.user;officeFolder=o.folder;officeWeek=o.week;officeJob=o.job}
 function navRoot(n,a){return n==='home'||(n==='go'&&a[0]==='home')}

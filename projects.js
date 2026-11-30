@@ -36,21 +36,38 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
       fail(res,error);
     }
   }
+  const submittedDockets = db.prepare(`
+    SELECT r.id,r.date,coalesce(r.week,r.date) AS week,r.status,r.data,u.name AS employee
+    FROM records r JOIN users u ON u.id=r.user_id
+    WHERE r.type='docket' AND r.status IN ('submitted','approved')
+      AND CASE WHEN json_extract(r.data,'$.job_catalog_id')
+        THEN CAST(json_extract(r.data,'$.job_catalog_id') AS INTEGER)=?
+        ELSE lower(trim(json_extract(r.data,'$.job')))=lower(trim(?))
+      END
+    ORDER BY week DESC,r.id DESC
+  `);
+  function projectDockets(job) {
+    return submittedDockets.all(job.id,job.name).map(row=>({...row,data:JSON.parse(row.data)}));
+  }
+
+  app.get('/api/project-dockets/:id',auth,(req,res)=>withJob(req,res,job=>{
+    const quantities = items=>(items||[]).map(({name,unit,qty,daily,fromCartage})=>({name,unit,qty,daily,fromCartage}));
+    const dockets = projectDockets(job).map(({data,...record})=>({
+      ...record,
+      data: {
+        description: data.description || '',
+        machines: quantities(data.machines),
+        materials: quantities(data.materials),
+        loads: (data.loads||[]).map(({date,material,tonnes,volumeM3})=>({date,material,tonnes,volumeM3}))
+      }
+    }));
+    res.json({job,dockets});
+  }));
+
   app.get('/api/project-folders/:id',auth,manager,(req,res)=>withJob(req,res,job=>{
     const folder = findFolder.get(job.id);
     const machines = [];
-    const rows = db.prepare(`
-      SELECT r.id,coalesce(r.week,r.date) AS week,r.status,r.data,u.name AS employee
-      FROM records r JOIN users u ON u.id=r.user_id
-      WHERE r.type='docket' AND r.status IN ('submitted','approved') ORDER BY r.week DESC,r.id DESC
-    `).all();
-    for (const row of rows) {
-      const {id,week,status,employee} = row;
-      const data = JSON.parse(row.data);
-      const matches = data.job_catalog_id
-        ? Number(data.job_catalog_id) === job.id
-        : String(data.job || '').trim().toLowerCase() === job.name.trim().toLowerCase();
-      if (!matches) continue;
+    for (const {id,week,status,employee,data} of projectDockets(job)) {
       for (const machine of docketQuantities(data.machines || [],'machine','hours')) {
         if (machine.unit === 'hours') machines.push({id,week,status,employee,name:machine.name,hours:machine.qty});
       }
