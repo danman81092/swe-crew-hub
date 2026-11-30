@@ -19,14 +19,22 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
     CREATE INDEX IF NOT EXISTS prestarts_project ON prestarts(project_id);
   `);
 
-  const createProject = db.transaction((name, clientId)=>{
+  const createProject = db.transaction(({name: rawName, client_id: clientId, client_name: rawClientName})=>{
+    const name = typeof rawName === 'string' ? rawName.trim() : '';
+    if (!name || name.length > 200) throw Error('Enter a project name of up to 200 characters.');
     if (db.prepare("SELECT 1 FROM catalog WHERE kind='job' AND trim(name)=? COLLATE NOCASE").get(name)) {
       throw Error('A project with this name already exists.');
     }
-    const client = clientId == null
-      ? db.prepare("SELECT id FROM safety_clients WHERE name='South West Earthworks' AND active=1").get()
-      : db.prepare('SELECT id FROM safety_clients WHERE id=? AND active=1').get(clientId);
-    if (!client) throw Error('Choose an active client.');
+    let client;
+    if (clientId != null) {
+      client = db.prepare('SELECT id,active FROM safety_clients WHERE id=?').get(clientId);
+    } else {
+      const clientName = typeof rawClientName === 'string' ? rawClientName.trim() : '';
+      if (!clientName || clientName.length > 150) throw Error('Enter a client / contractor name of up to 150 characters.');
+      client = db.prepare('SELECT id,active FROM safety_clients WHERE name=? COLLATE NOCASE ORDER BY active DESC,id LIMIT 1').get(clientName);
+      if (!client) client = {id:db.prepare('INSERT INTO safety_clients(name) VALUES (?)').run(clientName).lastInsertRowid,active:1};
+    }
+    if (!client?.active) throw Error('Choose an active client / contractor.');
     const existing = db.prepare('SELECT id,active FROM safety_projects WHERE client_id=? AND name=? COLLATE NOCASE').get(client.id,name);
     if (existing && (!existing.active || db.prepare('SELECT 1 FROM project_folders WHERE safety_id=?').get(existing.id))) {
       throw Error('This client already has an archived or linked pre-start project with that name.');
@@ -39,9 +47,7 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
 
   app.post('/api/project-folders',auth,manager,(req,res)=>{
     try {
-      const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
-      if (!name || name.length > 200) throw Error('Enter a project name of up to 200 characters.');
-      res.status(201).json({id:createProject.immediate(name,req.body.client_id ?? null)});
+      res.status(201).json({id:createProject.immediate(req.body)});
     } catch(error) { fail(res,error); }
   });
 
@@ -222,4 +228,5 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
     if (req.query.preview === '1') return res.type('application/pdf').send(plan.pdf);
     res.attachment(plan.filename).send(plan.pdf);
   }));
+  return createProject;
 }

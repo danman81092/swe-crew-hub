@@ -2,7 +2,7 @@ import { completedSwmsPdf } from './swms-pdf.js';
 
 export const swmsFields = ['site','contractor','date','supervisor','emergency','hazards','controls'];
 
-export function registerJobSwms({app,db,auth,manager,fail,validFormPdf}) {
+export function registerJobSwms({app,db,auth,manager,fail,validFormPdf,createProject}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS job_swms (
       id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES catalog(id),
@@ -100,15 +100,10 @@ export function registerJobSwms({app,db,auth,manager,fail,validFormPdf}) {
         ?[{id:row.id,title:row.title,job:row.job,ready:Boolean(complete(details)),supervisor}]:[];
     }));
   }));
-  const start=db.transaction((jobId,documentId,required,userId,projectName)=>{
+  const start=db.transaction((jobId,documentId,required,userId,projectName,clientName)=>{
     if(projectName!==undefined){
-      if(jobId!==undefined||typeof projectName!=='string')throw Error('Enter a project name.');
-      const name=projectName.trim().replace(/\s+/g,' ');
-      if(!name||name.length>200)throw Error('Enter a project name of up to 200 characters.');
-      const existing=db.prepare("SELECT id,active,name FROM catalog WHERE kind='job' ORDER BY active DESC,id").all()
-        .find(job=>job.name.trim().replace(/\s+/g,' ').toLowerCase()===name.toLowerCase());
-      if(existing&&!existing.active)throw Error('That project is archived. Ask the office to restore it.');
-      jobId=existing?.id??Number(db.prepare("INSERT INTO catalog(kind,name) VALUES ('job',?)").run(name).lastInsertRowid);
+      if(jobId!==undefined)throw Error('Choose an existing project or create a new one.');
+      jobId=createProject({name:projectName,client_name:clientName});
     }
     if(!Number.isSafeInteger(jobId)||!Number.isSafeInteger(documentId))throw Error('Select a project and SWMS.');
     if(!db.prepare("SELECT id FROM catalog WHERE id=? AND kind='job' AND active=1").get(jobId??null))throw Error('Select an active job.');
@@ -117,8 +112,8 @@ export function registerJobSwms({app,db,auth,manager,fail,validFormPdf}) {
     return db.prepare('SELECT id FROM job_swms WHERE job_id=? AND document_id=?').get(jobId,documentId);
   });
   app.post('/api/job-swms',auth,manager,route((req,res)=>{
-    const {jobId,documentId,required,projectName}=req.body;
-    res.json(start.immediate(jobId,documentId,required===true,req.user.id,projectName));
+    const {jobId,documentId,required,projectName,clientName}=req.body;
+    res.json(start.immediate(jobId,documentId,required===true,req.user.id,projectName,clientName));
   }));
   const uploadForProject=db.transaction(({jobId,title,pdf,required},userId)=>{
     if(typeof title!=='string'||!title.trim()||title.length>200||!validFormPdf(pdf)){
