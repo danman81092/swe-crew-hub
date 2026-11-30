@@ -160,22 +160,23 @@ function qualificationForm(id=null){let q=qualifications.find(x=>x.id===id),type
 const costMoney=n=>Number(n).toLocaleString('en-AU',{style:'currency',currency:'AUD'});
 async function changeJobLifecycle(id,action,fromOffice=false){if(!confirm(action==='delete'?'Permanently delete this unused job? Jobs with records must be archived.':action==='archive'?'Archive this job and remove it from new docket selections?':'Restore this job to current projects?'))return;try{await post('/jobs/'+id+'/lifecycle',{action});await refresh();if(fromOffice)officeReset('jobs');else await costingPage();notify('Job '+(action==='archive'?'archived':action==='restore'?'restored':'deleted'))}catch(e){notify(e.message,true)}}
 async function costingPage(){try{let d=await api('/costing'),all=(await api('/catalog/manage')).filter(c=>c.kind==='job'),rows=active=>all.filter(c=>!!c.active===active).map(c=>{let j=d.jobs.find(x=>x.catalog_id===c.id);return '<div class="line"><b>'+esc(c.name)+'</b><p>'+(j?esc(j.client)+' · '+(j.budget===0?'Hourly-rate job':costMoney(j.budget)):'No cost tracking')+'</p>'+(j?'<button class="alt" onclick="costJobView('+j.id+')">View costing →</button>':'')+'<button class="alt" onclick="changeJobLifecycle('+c.id+',\''+(active?'archive':'restore')+'\')">'+(active?'Archive':'Restore')+'</button><button class="danger" onclick="changeJobLifecycle('+c.id+',\'delete\')">Delete</button></div>'}).join('')||'<p>No jobs.</p>';$('#screen').innerHTML='<section class="card"><h2>Job Costing &amp; Profitability</h2><p>Management only · ex GST · running totals from plant dockets</p><button onclick="costJobForm()">+ Create cost-tracked job</button><button class="alt" onclick="costRateForm()">Machine rates</button><button class="alt" onclick="costRateForm(\'material\')">Material rates</button><h3>Current projects</h3>'+rows(true)+'<details><summary>Archived projects ('+all.filter(c=>!c.active).length+')</summary>'+rows(false)+'</details></section>'}catch(e){notify(e.message,true)}}
-async function costJobForm(id,fromJobs=false){
+async function costJobForm(id,fromJobs=false,project=null){
   try{
     const {jobs}=await api('/costing');
     const job=jobs.find(item=>item.id===Number(id));
     if(id&&!job)throw Error('This job is no longer available in Job Costing.');
     const j=job||{};
-    const earliest=job?records.filter(record=>record.type==='docket'&&
-      (record.data.job_catalog_id?Number(record.data.job_catalog_id)===job.catalog_id:
-        String(record.data.job||'').trim().toLowerCase()===job.name.trim().toLowerCase()))
+    const source=job||project;
+    const earliest=source?records.filter(record=>record.type==='docket'&&
+      (record.data.job_catalog_id?Number(record.data.job_catalog_id)===(job?.catalog_id??project.id):
+        String(record.data.job||'').trim().toLowerCase()===source.name.trim().toLowerCase()))
       .flatMap(docketQuantityLines).map(line=>line.day).filter(Boolean).sort()[0]:null;
     $('#screen').innerHTML=`<section class="card">
-      <button class="alt" onclick="${fromJobs?'office()':'costingPage()'}">← ${fromJobs?'Projects':'Job costing'}</button>
-      <h2>${job?'Edit job settings':'Create job'}</h2>
+      <button class="alt" onclick="${project?'openProjectFolder('+project.id+')':fromJobs?'office()':'costingPage()'}">← ${fromJobs?'Projects':'Job costing'}</button>
+      <h2>${job?'Edit job settings':project?'Add to Job Costing':'Create job'}</h2>
       <form id="costform">
         <label for="cost-client">Client</label><input id="cost-client" name="client" required>
-        <label for="cost-name">Project name</label><input id="cost-name" name="name" required maxlength="200">
+        <label for="cost-name">Project name</label><input id="cost-name" name="name" required maxlength="200" ${project?'readonly':''}>
         <label for="cost-budget">Contract value ex GST (optional)</label><input id="cost-budget" name="budget" type="number" min="0" step="any">
         <label for="cost-margin">Target margin %</label><input id="cost-margin" name="margin" type="number" min="0" max="100" step="any" required>
         <label for="cost-start-day">Include dockets from</label><input id="cost-start-day" name="start_day" type="date" required>
@@ -184,7 +185,7 @@ async function costJobForm(id,fromJobs=false){
         <p id="cost-form-message" role="status"></p>
       </form></section>`;
     const form=$('#costform');
-    for(const [key,value] of Object.entries({client:j.client??'',name:j.name??'',budget:j.budget||'',margin:j.margin??35,start_day:j.start_day??today()})){
+    for(const [key,value] of Object.entries({client:j.client??project?.client??'',name:source?.name??'',budget:j.budget||'',margin:j.margin??35,start_day:j.start_day??earliest??today()})){
       form.elements.namedItem(key).value=value;
     }
     if(earliest)$('#cost-use-first-day').onclick=()=>{form.elements.namedItem('start_day').value=earliest};
@@ -196,7 +197,7 @@ async function costJobForm(id,fromJobs=false){
       const message=$('#cost-form-message');
       try{
         const values=Object.fromEntries(new FormData(form));
-        const saved=await post('/costing/job',{...values,budget:values.budget||'0',id});
+        const saved=await post('/costing/job',{...values,budget:values.budget||'0',id,catalog_id:project?.id});
         if(!form.isConnected)return;
         if(fromJobs&&job)officeJob=values.name.trim();
         await refresh();
@@ -1378,7 +1379,7 @@ async function prepareOfficeXeroDraft(button){
   finally{button.disabled=false}
 }
 
-function office(){if(me.role!=='manager')return go('home');let out='<section class="card hero"><h2>Office dashboard · V2</h2><p>Employee weekly folders and project records</p><button class="alt" onclick="go(\'approvals\')">Timesheets awaiting approval ('+records.filter(r=>r.type==='timesheet'&&r.status==='submitted').length+')</button></section><div class="actions"><button onclick="officeReset(\'people\')">Employees</button><button onclick="officeReset(\'jobs\')">Projects</button><button onclick="officeReset(\'settings\')">Settings</button></div><section class="card">';if(officeMode==='settings'){out+='<h2>Management settings</h2><button onclick="manageEmployees()">Manage Employees</button><h3>Add employee</h3><form id="newuser"><label>Name</label><input name="name" required><label>PIN</label><input type="password" name="pin" pattern="[0-9]{4}" required><label>Role</label><select name="role"><option value="employee">Employee</option><option value="manager">Manager</option></select><button>Add employee</button></form><hr><form id="newcat"><label>Type</label><select name="kind"><option>job</option><option>machine</option><option>material</option></select><label>Name</label><input name="name" required><label>Unit</label><input name="unit"><button>Add item</button></form>'}else if(officeMode==='jobs'){if(officeJob===null){out+='<h2>Projects</h2><button type="button" id="show-new-project" aria-expanded="false" aria-controls="new-project">+ Add project</button><form id="new-project" hidden><label for="new-project-name">Project name</label><input id="new-project-name" name="name" maxlength="200" required><div class="actions"><button type="submit">Create project</button><button type="button" id="cancel-new-project" class="alt">Cancel</button></div></form><div id="officejoblist">Loading projects…</div>';}else{out+=officeProjectView(officeJob)}}else if(officeUser===null){let staff=users.filter(u=>u.role!=='manager'),active=staff.filter(u=>u.active),past=staff.filter(u=>!u.active),rows=xs=>xs.map(u=>'<div class="line row"><b>'+esc(u.name)+'</b><button class="alt" onclick="pickEmployee('+u.id+')">Open →</button></div>').join('');out+='<h2>Current Employees</h2>'+(rows(active)||'<p>No current employees.</p>')+'<details style="margin-top:20px"><summary>Past Employees ('+past.length+')</summary>'+ (rows(past)||'<p>No past employees.</p>')+'</details>'}else{let rs=records.filter(r=>r.user_id===officeUser&&(r.status!=='draft'||r.type==='timesheet')),u=users.find(u=>u.id===officeUser);out+='<button class="alt" onclick="officeReset(\'people\')">← Employees</button><h2>'+esc(u?.name)+'</h2>';if(!officeFolder){out+='<button class="tile" onclick="personalDetails('+officeUser+')"><span>♟</span>Personal information<small>Contact details &amp; emergency contact</small></button><button class="tile" onclick="qualificationPage('+officeUser+')"><span>▣</span>Licences &amp; Tickets<small>Licence numbers, expiry &amp; front/back photos</small></button><button class="tile" onclick="formsPage('+officeUser+')"><span>📁</span>Forms &amp; Documents<small>Assigned and completed site forms</small></button><div class="grid">'+[['timesheet','Timesheets','Weekly hours, signatures & payroll'],['docket','Dockets','Machine hours & materials'],['archive','Archived Timesheets','Actioned payroll records']].map(([type,label,desc])=>'<button class="tile" onclick="pickFolder(\''+type+'\')"><span>📁</span>'+label+'<small>'+desc+' · '+rs.filter(r=>folderMatch(r,type)).length+' records</small></button>').join('')+'</div>'}else{rs=rs.filter(r=>folderMatch(r,officeFolder));out+='<button class="alt" onclick="officeFolder=null;officeWeek=null;office()">← Employee folders</button><h3>'+(officeFolder==='timesheet'?'Timesheets':officeFolder==='archive'?'Archived Timesheets':'Dockets')+'</h3>';if(officeFolder==='timesheet')out+='<button class="alt" onclick="refreshTimesheetProgress()">Refresh saved progress</button>';if(!officeWeek){let weeks=[...new Set([weekOf(today()),...rs.map(recWeek)])].sort().reverse();out+=weeks.map(w=>'<div class="line"><div class="row"><b>📁 '+esc(weekLabel(w))+'</b><button class="alt" onclick="pickWeek(\''+w+'\')">Open ('+rs.filter(r=>recWeek(r)===w).length+')</button></div>'+(officeFolder==='timesheet'?timesheetProgress(w):'')+'</div>').join('')}else{rs=rs.filter(r=>recWeek(r)===officeWeek);out+='<button class="alt" onclick="officeWeek=null;office()">← Weekly folders</button><h3>'+esc(weekLabel(officeWeek))+'</h3>'+summaryRows(rs)+(rs.map(officeRecord).join('')||'<p>No submissions for this week.</p>')}}}out+='</section><section class="card"><button onclick="payroll()">Weekly approved payroll CSV</button> <button class="alt" onclick="location.href=\'/api/export\'">All records CSV</button></section>';$('#screen').innerHTML=out;if($('#officejoblist')){loadOfficeJobs();setupProjectCreation();}for(let [id,url] of [['newuser','/users'],['newcat','/catalog']])if($('#'+id))$('#'+id).onsubmit=async e=>{e.preventDefault();try{await post(url,Object.fromEntries(new FormData(e.target)));await refresh();office();notify('Saved')}catch(e){notify(e.message,true)}}}
+function office(){if(me.role!=='manager')return go('home');let out='<section class="card hero"><h2>Office dashboard · V2</h2><p>Employee weekly folders and project records</p><button class="alt" onclick="go(\'approvals\')">Timesheets awaiting approval ('+records.filter(r=>r.type==='timesheet'&&r.status==='submitted').length+')</button></section><div class="actions"><button onclick="officeReset(\'people\')">Employees</button><button onclick="officeReset(\'jobs\')">Projects</button><button onclick="officeReset(\'settings\')">Settings</button></div><section class="card">';if(officeMode==='settings'){out+='<h2>Management settings</h2><button onclick="manageEmployees()">Manage Employees</button><h3>Add employee</h3><form id="newuser"><label>Name</label><input name="name" required><label>PIN</label><input type="password" name="pin" pattern="[0-9]{4}" required><label>Role</label><select name="role"><option value="employee">Employee</option><option value="manager">Manager</option></select><button>Add employee</button></form><hr><form id="newcat"><label>Type</label><select name="kind"><option>job</option><option>machine</option><option>material</option></select><label>Name</label><input name="name" required><label>Unit</label><input name="unit"><button>Add item</button></form>'}else if(officeMode==='jobs'){if(officeJob===null){out+='<h2>Projects</h2><button type="button" id="show-new-project" aria-expanded="false" aria-controls="new-project">+ Add project</button><form id="new-project" hidden><label for="new-project-name">Project name</label><input id="new-project-name" name="name" maxlength="200" required><label for="new-project-client">Pre-start client / contractor</label><select id="new-project-client" name="client_id" required><option value="">Loading clients…</option></select><div class="actions"><button type="submit">Create project</button><button type="button" id="cancel-new-project" class="alt">Cancel</button></div></form><div id="officejoblist">Loading projects…</div>';}else{out+=officeProjectView(officeJob)}}else if(officeUser===null){let staff=users.filter(u=>u.role!=='manager'),active=staff.filter(u=>u.active),past=staff.filter(u=>!u.active),rows=xs=>xs.map(u=>'<div class="line row"><b>'+esc(u.name)+'</b><button class="alt" onclick="pickEmployee('+u.id+')">Open →</button></div>').join('');out+='<h2>Current Employees</h2>'+(rows(active)||'<p>No current employees.</p>')+'<details style="margin-top:20px"><summary>Past Employees ('+past.length+')</summary>'+ (rows(past)||'<p>No past employees.</p>')+'</details>'}else{let rs=records.filter(r=>r.user_id===officeUser&&(r.status!=='draft'||r.type==='timesheet')),u=users.find(u=>u.id===officeUser);out+='<button class="alt" onclick="officeReset(\'people\')">← Employees</button><h2>'+esc(u?.name)+'</h2>';if(!officeFolder){out+='<button class="tile" onclick="personalDetails('+officeUser+')"><span>♟</span>Personal information<small>Contact details &amp; emergency contact</small></button><button class="tile" onclick="qualificationPage('+officeUser+')"><span>▣</span>Licences &amp; Tickets<small>Licence numbers, expiry &amp; front/back photos</small></button><button class="tile" onclick="formsPage('+officeUser+')"><span>📁</span>Forms &amp; Documents<small>Assigned and completed site forms</small></button><div class="grid">'+[['timesheet','Timesheets','Weekly hours, signatures & payroll'],['docket','Dockets','Machine hours & materials'],['archive','Archived Timesheets','Actioned payroll records']].map(([type,label,desc])=>'<button class="tile" onclick="pickFolder(\''+type+'\')"><span>📁</span>'+label+'<small>'+desc+' · '+rs.filter(r=>folderMatch(r,type)).length+' records</small></button>').join('')+'</div>'}else{rs=rs.filter(r=>folderMatch(r,officeFolder));out+='<button class="alt" onclick="officeFolder=null;officeWeek=null;office()">← Employee folders</button><h3>'+(officeFolder==='timesheet'?'Timesheets':officeFolder==='archive'?'Archived Timesheets':'Dockets')+'</h3>';if(officeFolder==='timesheet')out+='<button class="alt" onclick="refreshTimesheetProgress()">Refresh saved progress</button>';if(!officeWeek){let weeks=[...new Set([weekOf(today()),...rs.map(recWeek)])].sort().reverse();out+=weeks.map(w=>'<div class="line"><div class="row"><b>📁 '+esc(weekLabel(w))+'</b><button class="alt" onclick="pickWeek(\''+w+'\')">Open ('+rs.filter(r=>recWeek(r)===w).length+')</button></div>'+(officeFolder==='timesheet'?timesheetProgress(w):'')+'</div>').join('')}else{rs=rs.filter(r=>recWeek(r)===officeWeek);out+='<button class="alt" onclick="officeWeek=null;office()">← Weekly folders</button><h3>'+esc(weekLabel(officeWeek))+'</h3>'+summaryRows(rs)+(rs.map(officeRecord).join('')||'<p>No submissions for this week.</p>')}}}out+='</section><section class="card"><button onclick="payroll()">Weekly approved payroll CSV</button> <button class="alt" onclick="location.href=\'/api/export\'">All records CSV</button></section>';$('#screen').innerHTML=out;if($('#officejoblist')){loadOfficeJobs();setupProjectCreation();}for(let [id,url] of [['newuser','/users'],['newcat','/catalog']])if($('#'+id))$('#'+id).onsubmit=async e=>{e.preventDefault();try{await post(url,Object.fromEntries(new FormData(e.target)));await refresh();office();notify('Saved')}catch(e){notify(e.message,true)}}}
 function officeReset(mode){officeFolder=null;officeMode=mode;officeUser=null;officeWeek=null;officeJob=null;office()}
 async function pickFolder(type){officeFolder=type;officeWeek=null;if(type==='timesheet'){try{await refresh()}catch(e){notify(e.message,true)}}office()}
 function pickEmployee(id){officeFolder=null;officeUser=id;officeWeek=null;office()}
@@ -1480,9 +1481,19 @@ function setupProjectCreation(){
     form.hidden=false;
     add.setAttribute('aria-expanded','true');
     $('#new-project-name').focus();
+    const clientField=form.elements.namedItem('client_id');
+    if(clientField.options.length>1)return;
+    api('/safety-register').then(({clients})=>{
+      if(!form.isConnected)return;
+      const active=clients.filter(client=>client.active);
+      const company=active.find(client=>client.name==='South West Earthworks');
+      clientField.replaceChildren(new Option('Choose client / contractor',''),
+        ...active.map(client=>new Option(client.name,client.id)));
+      if(company)clientField.value=company.id;
+    }).catch(error=>{if(form.isConnected)notify(error.message,true)});
   };
   $('#cancel-new-project').onclick=()=>{
-    form.reset();
+    form.elements.namedItem('name').value='';
     form.hidden=true;
     add.setAttribute('aria-expanded','false');
     add.focus();
@@ -1500,7 +1511,8 @@ async function createProjectFolder(event) {
   button.disabled=true;
   $('#cancel-new-project').disabled=true;
   try {
-    const {id}=await post('/catalog',{kind:'job',name});
+    const client_id=Number(new FormData(form).get('client_id'));
+    const {id}=await post('/project-folders',{name,client_id});
     catalog=await api('/catalog');
     if(form.isConnected)await openProjectFolder(id);
   } catch(error) {
@@ -1524,13 +1536,14 @@ async function openProjectFolder(id) {
   try {
     const [data,register]=await Promise.all([api('/project-folders/'+id),api('/safety-register')]);
     if(!panel.isConnected)return;
-    const {job,folder,machines,plans,prestarts}=data;
+    const {job,folder,machines,plans,prestarts,costing}=data;
     const safetyId=folder?.safety_id;
     const safetyLabels=new Map(register.clients.map(client=>[client.id,client.name]));
     panel.innerHTML=`
       <h2>${esc(job.name)}</h2>${job.active?'':'<p>Archived project</p>'}
       <div class="actions">
-        <button class="alt" id="project-dockets">Dockets &amp; costing</button>
+        <button class="alt" id="project-dockets">Job Dockets</button>
+        ${costing?'<button class="alt" id="project-costing">View Job Costing</button>':job.active?'<button id="project-costing">Add to Job Costing</button>':''}
         <button class="alt" onclick="jobSwmsPage(${id},'',null,true)">Project SWMS</button>
 
       </div>
@@ -1577,6 +1590,12 @@ async function openProjectFolder(id) {
       officeMode='jobs';
       officeJob=job.name;
       office();
+    };
+    const costingButton=panel.querySelector('#project-costing');
+    if(costingButton)costingButton.onclick=()=>{
+      if(costing)return costJobView(costing.id);
+      const clientId=register.projects.find(item=>item.id===safetyId)?.client_id;
+      return costJobForm(null,true,{...job,client:safetyLabels.get(clientId)});
     };
     const swmsForm=panel.querySelector('#project-swms-upload');
     if(swmsForm)swmsForm.onsubmit=async event=>{

@@ -19,6 +19,32 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
     CREATE INDEX IF NOT EXISTS prestarts_project ON prestarts(project_id);
   `);
 
+  const createProject = db.transaction((name, clientId)=>{
+    if (db.prepare("SELECT 1 FROM catalog WHERE kind='job' AND trim(name)=? COLLATE NOCASE").get(name)) {
+      throw Error('A project with this name already exists.');
+    }
+    const client = clientId == null
+      ? db.prepare("SELECT id FROM safety_clients WHERE name='South West Earthworks' AND active=1").get()
+      : db.prepare('SELECT id FROM safety_clients WHERE id=? AND active=1').get(clientId);
+    if (!client) throw Error('Choose an active client.');
+    const existing = db.prepare('SELECT id,active FROM safety_projects WHERE client_id=? AND name=? COLLATE NOCASE').get(client.id,name);
+    if (existing && (!existing.active || db.prepare('SELECT 1 FROM project_folders WHERE safety_id=?').get(existing.id))) {
+      throw Error('This client already has an archived or linked pre-start project with that name.');
+    }
+    const safetyId = existing?.id ?? db.prepare('INSERT INTO safety_projects(client_id,name) VALUES (?,?)').run(client.id,name).lastInsertRowid;
+    const id = db.prepare("INSERT INTO catalog(kind,name) VALUES ('job',?)").run(name).lastInsertRowid;
+    db.prepare('INSERT INTO project_folders(job_id,safety_id) VALUES (?,?)').run(id,safetyId);
+    return id;
+  });
+
+  app.post('/api/project-folders',auth,manager,(req,res)=>{
+    try {
+      const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+      if (!name || name.length > 200) throw Error('Enter a project name of up to 200 characters.');
+      res.status(201).json({id:createProject.immediate(name,req.body.client_id ?? null)});
+    } catch(error) { fail(res,error); }
+  });
+
   const findJob = db.prepare("SELECT id,name,active FROM catalog WHERE kind='job' AND id=?");
   const findFolder = db.prepare('SELECT * FROM project_folders WHERE job_id=?');
   const findPlans = db.prepare('SELECT id,filename,uploaded_at FROM project_plans WHERE job_id=? ORDER BY id DESC');
@@ -126,7 +152,8 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
       const {checks,...details} = row;
       return {...details,defects:JSON.parse(checks).filter(check=>check.result==='fail').map(check=>check.item)};
     }) : [];
-    res.json({job,folder,machines,prestarts,plans:findPlans.all(job.id)});
+    const costing = db.prepare('SELECT id FROM costing_jobs WHERE catalog_id=?').get(job.id);
+    res.json({job,folder,machines,prestarts,costing,plans:findPlans.all(job.id)});
   }));
 
   function crewProjectAccess(req,res,job) {
