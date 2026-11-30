@@ -175,7 +175,7 @@ async function costJobForm(id,fromJobs=false){
       <h2>${job?'Edit job settings':'Create job'}</h2>
       <form id="costform">
         <label for="cost-client">Client</label><input id="cost-client" name="client" required>
-        <label for="cost-name">Project name</label><input id="cost-name" name="name" required ${job?'readonly':''}>
+        <label for="cost-name">Project name</label><input id="cost-name" name="name" required maxlength="200">
         <label for="cost-budget">Contract value ex GST (optional)</label><input id="cost-budget" name="budget" type="number" min="0" step="any">
         <label for="cost-margin">Target margin %</label><input id="cost-margin" name="margin" type="number" min="0" max="100" step="any" required>
         <label for="cost-start-day">Include dockets from</label><input id="cost-start-day" name="start_day" type="date" required>
@@ -197,6 +197,9 @@ async function costJobForm(id,fromJobs=false){
       try{
         const values=Object.fromEntries(new FormData(form));
         const saved=await post('/costing/job',{...values,budget:values.budget||'0',id});
+        if(!form.isConnected)return;
+        if(fromJobs&&job)officeJob=values.name.trim();
+        await refresh();
         if(!form.isConnected)return;
         notify('Job settings saved');
         await costJobView(saved.id);
