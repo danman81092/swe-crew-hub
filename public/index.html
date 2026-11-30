@@ -682,10 +682,10 @@ async function openJobSwms(id,jobId,fromNotifications=false,fromProject=false){
       ${record.missing.length?'<p>Still to sign: '+record.missing.map(worker=>esc(worker.name)).join(', ')+'</p>':''}
       ${record.supervisorSigned?`<p>Supervisor signed · ${esc(record.supervisorSigned.name)} · ${esc(displayStamp(record.supervisorSigned.signed_at))}</p>`:
         record.details.supervisorId?`<p>Supervisor signature pending · ${esc(record.details.supervisor)}</p>`:''}`:''}
-      ${manager?`<form id="job-swms-worker"><label for="job-swms-worker-select">Send SWMS to a worker for signing</label>
-        <select name="worker" id="job-swms-worker-select" required><option value="">Select worker</option>
-        ${users.filter(user=>user.active&&(user.role==='employee'||user.id===me.id)&&!record.workers.some(worker=>worker.id===user.id)).map(user=>`<option value="${user.id}">${esc(user.name)}</option>`).join('')}</select>
-        <button type="submit">Send for signing</button></form>`:''}
+      ${manager?`<form id="job-swms-worker"><fieldset>
+        <legend>Send SWMS for signing</legend>
+        ${users.filter(user=>user.active&&(user.role==='employee'||user.id===me.id)&&!record.workers.some(worker=>worker.id===user.id)).map(user=>`<label style="display:flex;align-items:center;gap:8px;min-height:44px;margin:0"><input type="checkbox" name="worker" value="${user.id}" style="width:auto;min-height:0"> ${esc(user.name)}</label>`).join('')||'<p>No more workers to add.</p>'}
+        </fieldset><button type="submit" disabled>Send for signing</button></form>`:''}
       ${ready&&(!manager||fromNotifications)&&(!own||signingAsSupervisor)?`<form id="job-swms-sign" ${signingAsSupervisor?'data-supervisor-sign':''}><h3>${signingAsSupervisor?'Supervisor signature':'General signature'}</h3>
         ${supervisorPending&&!own?'<p>Save your general signature first. You’ll then be prompted to sign as supervisor.</p>':''}
         ${signingAsSupervisor||!manager?'':'<label for="job-swms-role">Your work role</label><input id="job-swms-role" name="role" maxlength="100" required>'}
@@ -719,7 +719,17 @@ async function openJobSwms(id,jobId,fromNotifications=false,fromProject=false){
       method:'PUT',body:JSON.stringify({version:record.version,details:Object.fromEntries(data)})
     }),'SWMS saved to '+record.job);
     const ensureSaved=()=>{if(changed())throw Error('Save your site details before continuing.')};
-    saveForm($('#job-swms-worker'),data=>{ensureSaved();return post('/job-swms/'+id+'/workers',{userId:Number(data.get('worker'))})},'SWMS sent to the worker’s Notifications');
+    const workerForm=$('#job-swms-worker');
+    if(workerForm){
+      const sendButton=workerForm.querySelector('button[type=submit]');
+      workerForm.addEventListener('change',()=>{
+        sendButton.disabled=!workerForm.querySelector('input[name="worker"]:checked');
+      });
+    }
+    saveForm(workerForm,data=>{
+      ensureSaved();
+      return post('/job-swms/'+id+'/workers',{userIds:data.getAll('worker').map(Number)});
+    },'SWMS sent to the selected workers’ Notifications');
     const signForm=$('#job-swms-sign');
     if(signForm){signature='';setupSig();}
     saveForm(signForm,data=>{

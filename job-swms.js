@@ -187,12 +187,22 @@ export function registerJobSwms({app,db,auth,manager,fail,validFormPdf}) {
     save.immediate(row.id,version,fields,req.user.id);
     res.json({ok:true});
   }));
+  const findSigningWorker=db.prepare("SELECT id FROM users WHERE id=? AND active=1 AND (role='employee' OR id=?)");
+  const addSigningWorker=db.prepare('INSERT OR IGNORE INTO job_swms_workers VALUES (?,?)');
+  const assignSigningWorkers=db.transaction((id,userIds,actorId)=>{
+    if(!complete(JSON.parse(latest(id)?.details||'{}')))throw Error('Save the site, date and supervisor before sending this SWMS.');
+    for(const userId of new Set(userIds)){
+      if(!findSigningWorker.get(userId,actorId))throw Error('Select active workers only.');
+      addSigningWorker.run(id,userId);
+    }
+  });
   app.post('/api/job-swms/:id/workers',auth,manager,route((req,res)=>{
     const row=assignment(req.params.id,req.user);
-    if(!complete(JSON.parse(latest(row.id)?.details||'{}')))throw Error('Save the site, date and supervisor before sending this SWMS.');
-    const user=db.prepare("SELECT id FROM users WHERE id=? AND active=1 AND (role='employee' OR id=?)").get(req.body.userId??null,req.user.id);
-    if(!user)throw Error('Select an active worker.');
-    db.prepare('INSERT OR IGNORE INTO job_swms_workers VALUES (?,?)').run(row.id,user.id);
+    const userIds=req.body.userIds??[req.body.userId];
+    if(!Array.isArray(userIds)||!userIds.length||userIds.some(id=>!Number.isSafeInteger(id)||id<1)){
+      throw Error('Select at least one active worker.');
+    }
+    assignSigningWorkers.immediate(row.id,userIds,req.user.id);
     res.json({ok:true});
   }));
   const sign=db.transaction((id,version,role,signature,user,details)=>{
