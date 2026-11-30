@@ -96,9 +96,11 @@ button:focus-visible{outline:2px solid #3faeff;outline-offset:2px}
 }
 .docket-project-name{font-size:1.4rem;line-height:1.25;margin:0;overflow-wrap:anywhere}
 .docket-list-main{display:flex;flex-direction:column;align-items:flex-start;gap:.5rem;min-width:0}.docket-list-card{align-items:flex-start}
+#app-back { width: auto; min-height: 44px; margin: 0 0 8px; }
+#app-back[hidden] { display: none; }
 #crew-project-list { display: grid; gap: 12px; }
 #crew-project-list > .folder { margin: 0; text-align: left; overflow-wrap: anywhere; }
-</style></head><body><main class="app"><header class="top"><div class="brand"><img src="/logo.jpg" alt="South West Earthworks logo"><div><div class="eyebrow">SOUTH WEST EARTHWORKS</div><h1>CREW HUB</h1></div></div><div class="header-actions"><details id="logout" style="display:none;position:relative"><summary class="alt account-identity" style="cursor:pointer;padding:8px"><span class="account-avatar" aria-hidden="true">♙</span><span class="account-person"><strong id="headerUserName">My Account</strong><small id="headerUserRole">Crew Member</small></span><span class="account-chevron" aria-hidden="true">⌄</span></summary><div class="card account-dropdown"><button class="alt" onclick="accountPage()">⚙ <span>Account details / PIN</span></button><button class="alt" onclick="personalDetails()">♙ <span>My personal information</span></button><button class="alt" id="themeToggle" onclick="toggleTheme()" aria-label="Switch appearance">☾ Dark</button><div class="account-menu-divider"></div><button class="alt account-signout" onclick="logout()">⇥ <span>Sign out</span></button></div></details></div></header><div id="screen"></div></main><nav class="nav hidden" id="nav"><button onclick="go('home')" id="n-home"> <b>⌂</b>Home</button><button onclick="go('timesheet')" id="n-timesheet"><b>◷</b>Timesheet</button><button onclick="go('docket')" id="n-docket"><b>▤</b>Job Dockets</button><button onclick="go('history')" id="n-history"><b>◴</b>History</button><button onclick="go('office')" id="n-office" class="hidden"><b>▦</b>Office</button></nav><script>
+</style></head><body><main class="app"><header class="top"><div class="brand"><img src="/logo.jpg" alt="South West Earthworks logo"><div><div class="eyebrow">SOUTH WEST EARTHWORKS</div><h1>CREW HUB</h1></div></div><div class="header-actions"><details id="logout" style="display:none;position:relative"><summary class="alt account-identity" style="cursor:pointer;padding:8px"><span class="account-avatar" aria-hidden="true">♙</span><span class="account-person"><strong id="headerUserName">My Account</strong><small id="headerUserRole">Crew Member</small></span><span class="account-chevron" aria-hidden="true">⌄</span></summary><div class="card account-dropdown"><button class="alt" onclick="accountPage()">⚙ <span>Account details / PIN</span></button><button class="alt" onclick="personalDetails()">♙ <span>My personal information</span></button><button class="alt" id="themeToggle" onclick="toggleTheme()" aria-label="Switch appearance">☾ Dark</button><div class="account-menu-divider"></div><button class="alt account-signout" onclick="logout()">⇥ <span>Sign out</span></button></div></details></div></header><button type="button" class="alt" id="app-back" hidden>← Back</button><div id="screen"></div></main><nav class="nav hidden" id="nav"><button onclick="go('home')" id="n-home"> <b>⌂</b>Home</button><button onclick="go('timesheet')" id="n-timesheet"><b>◷</b>Timesheet</button><button onclick="go('docket')" id="n-docket"><b>▤</b>Job Dockets</button><button onclick="go('history')" id="n-history"><b>◴</b>History</button><button onclick="go('office')" id="n-office" class="hidden"><b>▦</b>Office</button></nav><script>
 
 function applyTheme(mode){document.documentElement.dataset.theme=mode;document.querySelector('meta[name="theme-color"]').content=mode==='dark'?'#071326':'#f4f7fb';document.getElementById('themeToggle').textContent=mode==='dark'?'☀ Light mode':'☾ Dark mode';try{localStorage.setItem('swe-theme',mode)}catch{}}
 function toggleTheme(){applyTheme(document.documentElement.dataset.theme==='dark'?'light':'dark')}
@@ -1668,11 +1670,20 @@ async function openProjectPrestarts(id) {
 const navNames=['go','home','crewProjectsPage','openCrewProject','openJobSwms','swmsPage','notificationsPage','costingPage','costJobView','costJobForm','costRateForm','machineCostPage','personalDetails','openEmployeeArchive','officeJobSwms','openProjectFolder','jobSwmsPage','openProjectPrestarts','office','officeReset','pickEmployee','pickFolder','pickWeek','pickJob','timesheet','docket','openDocket','submissionsHistory','viewRecord','plantPage','openPlant','prestartForm','serviceTracker','servicePlant','addPlant','editTargets','qualificationPage','qualificationForm','viewLicence','formsPage','assignForm','completeForm','formEvidence','toolboxPage','newTalk','openTalk','projectCompliance','complianceProject','manageSafety','manageEmployees','editEmployee','accountPage','managementPayroll','managementArchives','pendingTimesheets','adminTimesheet'];
 function navOfficeState(){return {mode:officeMode,user:officeUser,folder:officeFolder,week:officeWeek,job:officeJob}}
 function navRestoreOffice(o){if(!o)return;officeMode=o.mode;officeUser=o.user;officeFolder=o.folder;officeWeek=o.week;officeJob=o.job}
+const appBack=$('#app-back');
+function syncAppBack(){
+  appBack.hidden=!me||!navCurrent||navDepth===0;
+}
+appBack.addEventListener('click',()=>{
+  if(me&&navDepth>0&&!navReplay)history.back();
+});
+
 function navWrite(route,replace=false){
   window.history[replace?'replaceState':'pushState']({sweNav:route},'');
   navCurrent=route;
   navDepth=route.depth;
   navDirty=false;
+  syncAppBack();
 }
 function navRecord(n,a){
   const route={n,a,office:navOfficeState(),session:navSession,depth:navDepth+1};
@@ -1690,9 +1701,9 @@ function navRecord(n,a){
 }
 for(const n of navNames){if(typeof window[n]!=='function')continue;const fn=window[n];navOriginals[n]=fn;window[n]=function(...a){let outer=!navBusy&&!navReplay&&!!me;if(outer)navRecord(n,a);navBusy++;try{return fn.apply(this,a)}finally{navBusy--}}}
 document.addEventListener('input',e=>{if(e.target.closest?.('#screen form'))navDirty=true});document.addEventListener('pointermove',e=>{if(e.buttons&&e.target.matches?.('#screen canvas'))navDirty=true});
-window.addEventListener('popstate',async e=>{if(!me)return;if(e.state?.sweBackHome&&navCurrent?.depth===0){navWrite(navCurrent);return}let route=e.state?.sweNav;if(!route||route.session!==navSession||!navOriginals[route.n]){navReplay=true;try{await navOriginals.go('home')}finally{navReplay=false}navCurrent=null;navRecord('go',['home']);return}if(navDirty&&navCurrent&&route.depth<navDepth&&!confirm('Go back? Any changes not saved may be lost.')){window.history.go(navDepth-route.depth);return}navDirty=false;navReplay=true;try{navRestoreOffice(route.office);await navOriginals[route.n](...route.a);navCurrent=route;navDepth=route.depth;window.scrollTo(0,0)}catch(err){notify(err.message,true);await navOriginals.go('home');navCurrent=null;navRecord('go',['home'])}finally{navReplay=false}});
+window.addEventListener('popstate',async e=>{if(!me)return;if(e.state?.sweBackHome&&navCurrent?.depth===0){navWrite(navCurrent);return}let route=e.state?.sweNav;if(!route||route.session!==navSession||!navOriginals[route.n]){navReplay=true;try{await navOriginals.go('home')}finally{navReplay=false}navCurrent=null;navRecord('go',['home']);return}if(navDirty&&navCurrent&&route.depth<navDepth&&!confirm('Go back? Any changes not saved may be lost.')){window.history.go(navDepth-route.depth);return}navDirty=false;navReplay=true;try{navRestoreOffice(route.office);await navOriginals[route.n](...route.a);navCurrent=route;navDepth=route.depth;syncAppBack();window.scrollTo(0,0)}catch(err){notify(err.message,true);await navOriginals.go('home');navCurrent=null;navRecord('go',['home'])}finally{navReplay=false}});
 const navStart=start;start=async function(){navSession++;navCurrent=null;navDepth=0;navDirty=false;return navStart()};
-const navLogout=logout;logout=async function(){await navLogout();navSession++;navCurrent=null;navDepth=0;navDirty=false;window.history.replaceState(null,'')};
+const navLogout=logout;logout=async function(){await navLogout();navSession++;navCurrent=null;navDepth=0;navDirty=false;syncAppBack();window.history.replaceState(null,'')};
 
 (async()=>{try{me=await api('/me');await start()}catch{login()}})();if('serviceWorker'in navigator)navigator.serviceWorker.register('/service-worker.js').catch(()=>{});
 const xeroReturn=new URLSearchParams(location.search).get('xero');
