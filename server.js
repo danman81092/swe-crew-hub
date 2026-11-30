@@ -173,7 +173,7 @@ setInterval(()=>morningPush().catch(()=>{}),30000);
 
 
 db.exec("CREATE TABLE IF NOT EXISTS costing_jobs(id INTEGER PRIMARY KEY,catalog_id INTEGER UNIQUE NOT NULL,client TEXT NOT NULL,budget REAL NOT NULL,margin REAL NOT NULL,start_day TEXT NOT NULL); CREATE TABLE IF NOT EXISTS costing_rates(kind TEXT NOT NULL,name TEXT NOT NULL,unit TEXT NOT NULL,rate REAL NOT NULL,PRIMARY KEY(kind,name,unit)); CREATE TABLE IF NOT EXISTS costing_extras(id INTEGER PRIMARY KEY,job_id INTEGER NOT NULL,day TEXT NOT NULL,label TEXT NOT NULL,amount REAL NOT NULL)");
-const costNorm=x=>String(x||'').trim().toLowerCase();const costUnit=x=>['ton','tonne','tonnes','t'].includes(costNorm(x))?'tonnes':['hour','hrs','hr','hours'].includes(costNorm(x))?'hours':costNorm(x);
+const costNorm=x=>String(x||'').trim().toLowerCase();const costUnit=x=>['m3','m³'].includes(costNorm(x))?'m³':['ton','tonne','tonnes','t'].includes(costNorm(x))?'tonnes':['hour','hrs','hr','hours'].includes(costNorm(x))?'hours':costNorm(x);
 function costNumber(x){if(x===''||x==null||!Number.isFinite(Number(x))||Number(x)<0)throw Error('Enter a valid non-negative amount');return Number(x)}
 function costDate(x){if(!/^\d{4}-\d{2}-\d{2}$/.test(x||'')||!Number.isFinite(Date.parse(x)))throw Error('Enter a valid date');return x}
 app.get('/api/costing',auth,manager,(req,res)=>{res.set('Cache-Control','no-store');res.json({jobs:db.prepare('SELECT j.*,c.name,c.active FROM costing_jobs j JOIN catalog c ON c.id=j.catalog_id').all(),rates:db.prepare('SELECT * FROM costing_rates ORDER BY kind,name').all(),catalog:db.prepare("SELECT kind,name,unit FROM catalog WHERE kind IN ('machine','material') ORDER BY kind,name").all()})});
@@ -212,7 +212,8 @@ function docketLoadCost(load,r,rates){
   if(!name||!Number.isFinite(tonnes)||tonnes<=0||!/^\d{4}-\d{2}-\d{2}$/.test(day))return null;
   const enteredRate=load.rate==null||String(load.rate).trim()===''?NaN:Number(load.rate);
   const hasRate=Number.isFinite(enteredRate)&&enteredRate>=0;
-  const unit=hasRate&&load.rateUnit==='m3'?'m³':'tonnes';
+  const volumeRate=rates.get(JSON.stringify(['material',costNorm(name),'m³']));
+  const unit=load.rateUnit==='m3'&&(hasRate||volumeRate!==undefined)?'m³':'tonnes';
   const qty=unit==='m³'?Number(load.volumeM3):tonnes;
   const rate=hasRate?enteredRate:rates.get(JSON.stringify(['material',costNorm(name),unit]));
   const validQuantity=Number.isFinite(qty)&&qty>0;

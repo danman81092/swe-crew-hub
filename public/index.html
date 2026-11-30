@@ -159,7 +159,7 @@ function qualificationForm(id=null){let q=qualifications.find(x=>x.id===id),type
 
 const costMoney=n=>Number(n).toLocaleString('en-AU',{style:'currency',currency:'AUD'});
 async function changeJobLifecycle(id,action,fromOffice=false){if(!confirm(action==='delete'?'Permanently delete this unused job? Jobs with records must be archived.':action==='archive'?'Archive this job and remove it from new docket selections?':'Restore this job to current projects?'))return;try{await post('/jobs/'+id+'/lifecycle',{action});await refresh();if(fromOffice)officeReset('jobs');else await costingPage();notify('Job '+(action==='archive'?'archived':action==='restore'?'restored':'deleted'))}catch(e){notify(e.message,true)}}
-async function costingPage(){try{let d=await api('/costing'),all=(await api('/catalog/manage')).filter(c=>c.kind==='job'),rows=active=>all.filter(c=>!!c.active===active).map(c=>{let j=d.jobs.find(x=>x.catalog_id===c.id);return '<div class="line"><b>'+esc(c.name)+'</b><p>'+(j?esc(j.client)+' · '+(j.budget===0?'Hourly-rate job':costMoney(j.budget)):'No cost tracking')+'</p>'+(j?'<button class="alt" onclick="costJobView('+j.id+')">View costing →</button>':'')+'<button class="alt" onclick="changeJobLifecycle('+c.id+',\''+(active?'archive':'restore')+'\')">'+(active?'Archive':'Restore')+'</button><button class="danger" onclick="changeJobLifecycle('+c.id+',\'delete\')">Delete</button></div>'}).join('')||'<p>No jobs.</p>';$('#screen').innerHTML='<section class="card"><h2>Job Costing &amp; Profitability</h2><p>Management only · ex GST · running totals from plant dockets</p><button onclick="costJobForm()">+ Create cost-tracked job</button><button class="alt" onclick="costRateForm()">Manage cost rates</button><h3>Current projects</h3>'+rows(true)+'<details><summary>Archived projects ('+all.filter(c=>!c.active).length+')</summary>'+rows(false)+'</details></section>'}catch(e){notify(e.message,true)}}
+async function costingPage(){try{let d=await api('/costing'),all=(await api('/catalog/manage')).filter(c=>c.kind==='job'),rows=active=>all.filter(c=>!!c.active===active).map(c=>{let j=d.jobs.find(x=>x.catalog_id===c.id);return '<div class="line"><b>'+esc(c.name)+'</b><p>'+(j?esc(j.client)+' · '+(j.budget===0?'Hourly-rate job':costMoney(j.budget)):'No cost tracking')+'</p>'+(j?'<button class="alt" onclick="costJobView('+j.id+')">View costing →</button>':'')+'<button class="alt" onclick="changeJobLifecycle('+c.id+',\''+(active?'archive':'restore')+'\')">'+(active?'Archive':'Restore')+'</button><button class="danger" onclick="changeJobLifecycle('+c.id+',\'delete\')">Delete</button></div>'}).join('')||'<p>No jobs.</p>';$('#screen').innerHTML='<section class="card"><h2>Job Costing &amp; Profitability</h2><p>Management only · ex GST · running totals from plant dockets</p><button onclick="costJobForm()">+ Create cost-tracked job</button><button class="alt" onclick="costRateForm()">Machine rates</button><button class="alt" onclick="costRateForm(\'material\')">Material rates</button><h3>Current projects</h3>'+rows(true)+'<details><summary>Archived projects ('+all.filter(c=>!c.active).length+')</summary>'+rows(false)+'</details></section>'}catch(e){notify(e.message,true)}}
 async function costJobForm(id,fromJobs=false){
   try{
     const {jobs}=await api('/costing');
@@ -208,7 +208,44 @@ async function costJobForm(id,fromJobs=false){
     };
   }catch(error){notify(error.message,true)}
 }
-async function costRateForm(){let d=await api('/costing');$('#screen').innerHTML='<section class="card"><button class="alt" onclick="costingPage()">← Job costing</button><h2>Machine hourly rates</h2><p>Set the rate applied to each hour of machine use on plant dockets, e.g. grader $150/hr. Rates recalculate historical totals. These are recorded job values, not actual profit.</p><form id="rateform"><label>Type</label><select name="kind"><option value="machine">Machine / labour</option><option value="material">Material</option></select><label>Item name</label><input name="name" list="costitems" required><datalist id="costitems">'+d.catalog.map(x=>'<option value="'+esc(x.name)+'">').join('')+'<option value="Labour"></datalist><label>Unit</label><select name="unit"><option>hours</option><option>tonnes</option><option>meters</option><option>each</option></select><label>Rate per unit ex GST</label><input name="rate" type="number" min="0" step=".01" required><button>Save / update rate</button></form>'+d.rates.map(x=>'<div class="line">'+esc(x.name)+' · '+esc(x.unit)+' · '+costMoney(x.rate)+'</div>').join('')+'</section>';$('#rateform').onsubmit=async e=>{e.preventDefault();try{await post('/costing/rate',Object.fromEntries(new FormData(e.target)));costRateForm()}catch(e){notify(e.message,true)}}}
+async function costRateForm(kind='machine'){
+  try {
+    const {catalog,rates}=await api('/costing');
+    const material=kind==='material';
+    const items=catalog.filter(item=>item.kind===kind);
+    const units=material?['tonnes','m³','meters','each']:['hours'];
+    $('#screen').innerHTML=`<section class="card">
+      <button class="alt" onclick="costingPage()">← Job costing</button>
+      <h2>${material?'Material rates':'Machine hourly rates'}</h2>
+      <p>Rates are ex GST. Changing a rate recalculates existing docket totals that use it.</p>
+      <form id="rateform">
+        <label for="rate-name">${material?'Material':'Equipment or labour'}</label>
+        <input id="rate-name" name="name" list="costitems" maxlength="200" required>
+        <datalist id="costitems">${items.map(item=>`<option value="${esc(item.name)}">`).join('')}${material?'':'<option value="Labour">'}</datalist>
+        <label for="rate-unit">Unit</label><select id="rate-unit" name="unit">${units.map(unit=>`<option>${unit}</option>`).join('')}</select>
+        <label for="rate-amount">Rate per unit ex GST</label><input id="rate-amount" name="rate" type="number" min="0" step=".01" required>
+        <button type="submit">Save rate</button>
+      </form>
+      <h3>Saved rates</h3>
+      ${rates.filter(rate=>rate.kind===kind).map(rate=>`<div class="line">${esc(items.find(item=>item.name.trim().toLowerCase()===rate.name)?.name||rate.name)} · ${costMoney(rate.rate)} / ${esc(rate.unit)}</div>`).join('')||'<p>No rates saved yet.</p>'}
+    </section>`;
+    const form=$('#rateform');
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const button=event.submitter;
+      button.disabled=true;
+      try {
+        await post('/costing/rate',{kind,...Object.fromEntries(new FormData(form))});
+        notify('Rate saved');
+        if(form.isConnected)await costRateForm(kind);
+      } catch(error) {
+        notify(error.message,true);
+      } finally { button.disabled=false; }
+    };
+  } catch(error) {
+    notify(error.message,true);
+  }
+}
 function jobQuantitySummary(lines,submittedOnly=true){
   const groups=new Map();
   for(const {kind,name,unit,qty,status} of lines){
