@@ -39,7 +39,7 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
   const submittedDockets = db.prepare(`
     SELECT r.id,r.date,coalesce(r.week,r.date) AS week,r.status,r.user_id,r.data,u.name AS employee
     FROM records r JOIN users u ON u.id=r.user_id
-    WHERE r.type='docket' AND (r.status IN ('submitted','approved') OR (?=1 AND r.status='draft'))
+    WHERE r.type='docket' AND (r.status IN ('submitted','approved') OR (?=1 AND r.status IN ('draft','returned')))
       AND (?='' OR coalesce(r.week,r.date)=?)
       AND CASE WHEN json_extract(r.data,'$.job_catalog_id')
         THEN CAST(json_extract(r.data,'$.job_catalog_id') AS INTEGER)=?
@@ -86,6 +86,30 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
     if(req.user.role!=='manager'&&!job.active)return res.status(404).json({error:'Project not found'});
     const dockets=projectDockets(job,true,String(req.query.week||'')).map(row=>crewDocket(row,req.user.id));
     res.json({job,dockets});
+  }));
+
+  const submitProjectDockets=db.transaction((job,week,actor)=>{
+    const drafts=projectDockets(job,true,week).filter(row=>['draft','returned'].includes(row.status));
+    let submitted=0;
+    for(const {id,data,employee} of drafts){
+      const loads=data.loads||[];
+      const weekEnd=new Date(Date.parse(week)+6*86400000).toISOString().slice(0,10);
+      if(loads.some(load=>!String(load.material||'').trim()||!(Number(load.tonnes)>0)||!/^\d{4}-\d{2}-\d{2}$/.test(load.date||'')||load.date<week||load.date>weekEnd)){
+        throw Error(employee+' has an incomplete load in this docket.');
+      }
+      if(!loads.length&&!data.photos?.length&&![...(data.machines||[]),...(data.materials||[])].some(item=>Number(item.qty)>0))continue;
+      db.prepare("UPDATE records SET status='submitted',submitted_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(id);
+      db.prepare("INSERT INTO audit(record_id,actor_id,action,details) VALUES (?,?,'submitted',?)").run(id,actor,'Shared project docket');
+      submitted++;
+    }
+    if(!submitted)throw Error('There are no draft entries to submit for this week.');
+    return submitted;
+  });
+  app.post('/api/project-dockets/:id/submit',auth,(req,res)=>withJob(req,res,job=>{
+    const {week}=req.body;
+    if(!job.active)throw Error('This project is archived.');
+    if(typeof week!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(week)||new Date(week).getUTCDay()!==1)throw Error('Choose a valid Monday.');
+    res.json({submitted:submitProjectDockets.immediate(job,week,req.user.id)});
   }));
 
   app.get('/api/project-folders/:id',auth,manager,(req,res)=>withJob(req,res,job=>{
