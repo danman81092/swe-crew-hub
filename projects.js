@@ -37,7 +37,7 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
     }
   }
   const submittedDockets = db.prepare(`
-    SELECT r.id,r.date,coalesce(r.week,r.date) AS week,r.status,r.data,u.name AS employee
+    SELECT r.id,r.date,coalesce(r.week,r.date) AS week,r.status,r.user_id,r.data,u.name AS employee
     FROM records r JOIN users u ON u.id=r.user_id
     WHERE r.type='docket' AND r.status IN ('submitted','approved')
       AND CASE WHEN json_extract(r.data,'$.job_catalog_id')
@@ -52,7 +52,8 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
 
   app.get('/api/project-dockets/:id',auth,(req,res)=>withJob(req,res,job=>{
     const quantities = items=>(items||[]).map(({name,unit,qty,daily,fromCartage})=>({name,unit,qty,daily,fromCartage}));
-    const dockets = projectDockets(job).map(({data,...record})=>({
+    const dockets = projectDockets(job).map(({data,user_id,...record})=>({
+      own: user_id === req.user.id,
       ...record,
       data: {
         description: data.description || '',
