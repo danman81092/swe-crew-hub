@@ -52,6 +52,7 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
   }
 
   app.get('/api/project-dockets/:id',auth,(req,res)=>withJob(req,res,job=>{
+    if(req.user.role!=='manager'&&!job.active)return res.status(404).json({error:'Project not found'});
     const quantities = items=>(items||[]).map(({name,unit,qty,daily,fromCartage})=>({name,unit,qty,daily,fromCartage}));
     const dockets = projectDockets(job,true,String(req.query.week||'')).map(({data,user_id,...record})=>({
       own: user_id === req.user.id,

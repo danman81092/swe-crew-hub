@@ -1009,7 +1009,14 @@ function setupDocketCrewEntries() {
   refresh();
 }
 
-function docket(){activeDocket=null;$('#screen').innerHTML='<section class="card hero"><h2>My weekly dockets</h2><p>One docket per job, Monday to Sunday.</p></section><section class="card"><button onclick="openDocket()">+ Create new docket</button>'+mineDockets().map(r=>'<div class="line row docket-list-card"><div class="docket-list-main"><h3 class="docket-project-name">'+esc(r.data.job)+'</h3><button class="alt" onclick="'+(editable(r)||r.status==='submitted'?'openDocket':'viewRecord')+'('+r.id+')">'+(editable(r)?'Open draft':r.status==='submitted'?'Edit submitted docket':'View')+'</button></div><span class="pill">'+esc(r.status)+'</span></div>').join('')+'</section>'}
+async function docket(){
+  activeDocket=null;
+  const screen=$('#screen');
+  screen.innerHTML='<section class="card" id="dockets-loading">Loading Job Dockets…</section>';
+  const loading=$('#dockets-loading');
+  try { await refresh(); } catch(error) { if(loading.isConnected){loading.textContent=error.message;return} }
+  if(!loading.isConnected)return;
+  $('#screen').innerHTML='<section class="card hero"><h2>My weekly dockets</h2><p>One docket per job, Monday to Sunday.</p></section><section class="card"><button onclick="openDocket()">+ Create new docket</button>'+mineDockets().map(r=>'<div class="line row docket-list-card"><div class="docket-list-main"><h3 class="docket-project-name">'+esc(r.data.job)+'</h3><button class="alt" onclick="'+(editable(r)||r.status==='submitted'?'openDocket':'viewRecord')+'('+r.id+')">'+(editable(r)?'Open draft':r.status==='submitted'?'Edit submitted docket':'View')+'</button></div><span class="pill">'+esc(r.status)+'</span></div>').join('')+'</section>'}
 
 let cartageLoads=[];
 function addCartage(){let prev=cartageLoads.at(-1);cartageLoads.push({date:prev?.date||today(),material:prev?.material||'',supplier:prev?.supplier||'',tonnes:'',reference:''});renderCartage()}
