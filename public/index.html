@@ -1014,10 +1014,23 @@ async function docket(){
   const screen=$('#screen');
   screen.innerHTML='<section class="card" id="dockets-loading">Loading Job Dockets…</section>';
   const loading=$('#dockets-loading');
+  let crew=[];
   try { await refresh(); } catch(error) { if(loading.isConnected){loading.textContent=error.message;return} }
   if(!loading.isConnected)return;
+  let crewError='';
+  try { crew=await api('/project-dockets'); } catch(error) { crewError=error.message; }
+  if(!loading.isConnected)return;
   const dockets=mineDockets();
-  $('#screen').innerHTML='<section class="card hero"><h2>Job Dockets</h2></section><section class="card"><button onclick="openDocket()">+ Create new docket</button>'+dockets.map(r=>'<div class="line row docket-list-card"><div class="docket-list-main"><h3 class="docket-project-name">'+esc(r.data.job)+'</h3><button class="alt" onclick="'+(editable(r)||r.status==='submitted'?'openDocket':'viewRecord')+'('+r.id+')">'+(editable(r)?'Open draft':r.status==='submitted'?'Edit submitted docket':'View')+'</button></div><span class="pill">'+esc(r.status)+'</span></div>').join('')+'</section>'}
+  $('#screen').innerHTML='<section class="card hero"><h2>Job Dockets</h2></section><section class="card"><button onclick="openDocket()">+ Create new docket</button>'+dockets.map(r=>'<div class="line row docket-list-card"><div class="docket-list-main"><h3 class="docket-project-name">'+esc(r.data.job)+'</h3><button class="alt" onclick="'+(editable(r)||r.status==='submitted'?'openDocket':'viewRecord')+'('+r.id+')">'+(editable(r)?'Open draft':r.status==='submitted'?'Edit submitted docket':'View')+'</button></div><span class="pill">'+esc(r.status)+'</span></div>').join('')+
+    crew.map(docket=>`<div class="line row docket-list-card"><div class="docket-list-main">
+      <h3 class="docket-project-name">${esc(docket.data.job)}</h3>
+      <details><summary>View docket · ${esc(docket.employee)}</summary>
+        ${docket.data.description?`<p style="white-space:pre-wrap">${esc(docket.data.description)}</p>`:''}
+        ${dailyQuantityTables(docketQuantityLines(docket))}
+      </details></div><span class="pill">${esc(docket.status)}</span></div>`).join('')+
+    (crewError?'<p>Could not load crew dockets. '+esc(crewError)+'</p>':'')+'</section>';
+}
+
 
 let cartageLoads=[];
 function addCartage(){let prev=cartageLoads.at(-1);cartageLoads.push({date:prev?.date||today(),material:prev?.material||'',supplier:prev?.supplier||'',tonnes:'',reference:''});renderCartage()}

@@ -51,19 +51,40 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
     return submittedDockets.all(Number(includeDrafts),week,week,job.id,job.name).map(row=>({...row,data:JSON.parse(row.data)}));
   }
 
+  function crewDocket({data,user_id,...record},viewerId){
+    const quantities = items=>(items||[]).map(({name,unit,qty,daily,fromCartage})=>({name,unit,qty,daily,fromCartage}));
+    return {
+      own: user_id===viewerId,
+      ...record,
+      data:{
+        job:data.job,
+        description:data.description||'',
+        machines:quantities(data.machines),
+        materials:quantities(data.materials),
+        loads:(data.loads||[]).map(({date,material,tonnes,volumeM3})=>({date,material,tonnes,volumeM3}))
+      }
+    };
+  }
+
+  const otherActiveDockets=db.prepare(`
+    SELECT r.id,r.date,coalesce(r.week,r.date) AS week,r.status,r.user_id,r.data,u.name AS employee
+    FROM records r JOIN users u ON u.id=r.user_id
+    WHERE r.type='docket' AND r.user_id<>? AND NOT EXISTS (
+      SELECT 1 FROM catalog c WHERE c.kind='job' AND c.active=0 AND CASE
+        WHEN json_extract(r.data,'$.job_catalog_id') THEN c.id=CAST(json_extract(r.data,'$.job_catalog_id') AS INTEGER)
+        ELSE lower(trim(c.name))=lower(trim(json_extract(r.data,'$.job')))
+      END
+    )
+    ORDER BY week DESC,r.id DESC
+  `);
+  app.get('/api/project-dockets',auth,(req,res)=>{
+    res.set('Cache-Control','no-store');
+    res.json(otherActiveDockets.all(req.user.id).map(row=>crewDocket({...row,data:JSON.parse(row.data)},req.user.id)));
+  });
+
   app.get('/api/project-dockets/:id',auth,(req,res)=>withJob(req,res,job=>{
     if(req.user.role!=='manager'&&!job.active)return res.status(404).json({error:'Project not found'});
-    const quantities = items=>(items||[]).map(({name,unit,qty,daily,fromCartage})=>({name,unit,qty,daily,fromCartage}));
-    const dockets = projectDockets(job,true,String(req.query.week||'')).map(({data,user_id,...record})=>({
-      own: user_id === req.user.id,
-      ...record,
-      data: {
-        description: data.description || '',
-        machines: quantities(data.machines),
-        materials: quantities(data.materials),
-        loads: (data.loads||[]).map(({date,material,tonnes,volumeM3})=>({date,material,tonnes,volumeM3}))
-      }
-    }));
+    const dockets=projectDockets(job,true,String(req.query.week||'')).map(row=>crewDocket(row,req.user.id));
     res.json({job,dockets});
   }));
 
