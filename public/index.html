@@ -648,7 +648,7 @@ async function openJobSwms(id,jobId,fromNotifications=false,fromProject=false){
     const supervisorPending=record.details.supervisorId===me.id&&!record.supervisorSigned;
     const signingAsSupervisor=own&&supervisorPending;
     const ready=Boolean(record.details.site&&record.details.date&&record.details.supervisor);
-    panel.innerHTML=`<button class="alt" onclick="${fromNotifications?"go('notifications')":manager?`jobSwmsPage(${jobId||"null"},${record.job_id},null,${fromProject})`:"go('swms')"}">← ${fromNotifications?'Notifications':'Saved SWMS'}</button>
+    panel.innerHTML=`<button class="alt" onclick="${fromNotifications?"go('notifications')":manager?`jobSwmsPage(${jobId||"null"},${record.job_id},null,${fromProject})`:fromProject?`openCrewProject(${record.job_id})`:"go('swms')"}">← ${fromNotifications?'Notifications':!manager&&fromProject?'Project':'Saved SWMS'}</button>
       <h2>${esc(record.title)}</h2><p>${esc(record.job)} · ${esc(record.status)}${record.required?' · Required before work starts':''}</p>
       ${current?`<button type="button" class="alt" data-completed-swms="${current.version}">Download filled SWMS PDF</button>`:''}
       ${manager?`<form id="job-swms-details"><h3>Site details</h3>
@@ -700,7 +700,7 @@ async function openJobSwms(id,jobId,fromNotifications=false,fromProject=false){
       try{
         await save(new FormData(form));
         if(panel.isConnected){
-          await openJobSwms(id,jobId,fromNotifications);
+          await openJobSwms(id,jobId,fromNotifications,fromProject);
           const supervisorForm=$('#job-swms-sign[data-supervisor-sign]');
           if(message==='General signature saved'&&supervisorForm)supervisorForm.scrollIntoView({block:'start'});
           if(message&&$('#job-swms-record'))notify(message);
@@ -855,7 +855,79 @@ async function testMorningPush(){try{if(!await enableMorningPush())return;let re
 async function disableMorningPush(){try{let reg=await navigator.serviceWorker.ready,s=await reg.pushManager.getSubscription();if(s){await post('/push-unsubscribe',{endpoint:s.endpoint});await s.unsubscribe()}notify('Morning reminders disabled on this phone')}catch(e){notify(e.message,true)}}
 
 async function registerMorningOnHome(){let el=$('#morningPermission');if(!el||me?.role!=='employee')return;if(!('Notification'in window)||!('PushManager'in window)){el.textContent='Install Crew Hub on your Home Screen to receive morning reminders on supported phones.';return}if(Notification.permission==='granted'){if(!await enableMorningPush(true))el.textContent='Morning reminder registration failed. Reopen the app to retry.';return}if(Notification.permission==='denied'){el.textContent='Allow Crew Hub notifications in your phone settings to receive your morning reminders.';return}el.innerHTML='<p>Morning reminders require your phone’s notification permission.</p><button class="alt" onclick="acceptMorningPermission()">Continue</button>'}async function acceptMorningPermission(){if(await enableMorningPush())registerMorningOnHome()}
-function home(){if(me.role==='manager')return managementHome();let mine=records.filter(r=>r.user_id===me.id),submitted=mine.filter(r=>r.status==='submitted'||r.status==='approved').length;$('#screen').innerHTML=`<section class="card hero crew-home-heading"><h2>G'day, ${esc(me.name)} 👋</h2><p>Record your week, plant hours and materials in one place.</p></section>${dailyMotivation()}<div id="morningPermission"></div><section class="grid"><button class="tile" onclick="go('timesheet')"><span>◷</span>Weekly timesheet<small>Hours & signature</small></button><button class="tile" onclick="go('docket')"><span><svg class="excavator-icon" viewBox="0 0 64 48" width="38" height="32" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 36h30M12 31h20l4 5H8zM14 29V18h13l6 11zM18 18v-6h9l4 6M34 17l8-12 9 3 5 18M56 26l-4 9-8-3 2-6M34 17l-5 7"/><rect x="7" y="37" width="32" height="7" rx="3"/><circle cx="14" cy="40.5" r="1"/><circle cx="32" cy="40.5" r="1"/></svg></span>Job Dockets<small>Plant & materials</small></button><button class="tile" onclick="go('swms')"><span>▤</span>SWMS<small>Safe work method statements</small></button><button class="tile" onclick="go('plant')"><span>✓</span>Daily pre-starts<small>Equipment inspections</small></button><button class="tile" onclick="go('toolbox')"><span>✓</span>Daily Toolbox Talk<small>Create & sign daily talks</small></button><button class="tile" onclick="go('licences')"><span>▣</span>My licences<small>Qualifications & expiry</small></button><button class="tile" onclick="personalDetails()"><span>♙</span>My personal information<small>Contact & emergency details</small></button><button class="tile" onclick="go('forms')"><span>📁</span>Forms<small>Assigned site documents</small></button><button class="tile" onclick="go('history')"><span>◴</span>My history<small>${submitted} submitted</small></button>${me.role==='manager'?'<button class="tile" onclick="go(\'office\')"><span>▦</span>Office dashboard<small>Review submissions</small></button>':''}</section><section class="card"><h2>My recent submissions</h2>${mine.slice(0,4).map(r=>`<div class="line row"><div><b>${r.type==='timesheet'?'Weekly timesheet':'Plant & materials'}</b><div class="muted">${esc(r.week||r.date)}</div></div><span class="pill">${esc(r.status)}</span></div>`).join('')||'<p>No records yet. Start your first timesheet.</p>'}</section>`}
+async function crewProjectsPage(){
+  $('#screen').innerHTML='<section class="card"><button class="alt" onclick="go(\'home\')">← Home</button><h2>Projects</h2><div id="crew-project-list">Loading projects…</div></section>';
+  const list=$('#crew-project-list');
+  try{
+    const projects=await api('/crew-projects');
+    if(!list.isConnected)return;
+    list.innerHTML=projects.map(project=>`<button class="folder" onclick="openCrewProject(${project.id})">📁 ${esc(project.name)}</button>`).join('')||'<p>No active projects.</p>';
+  }catch(error){if(list.isConnected)list.textContent=error.message}
+}
+
+function projectPdfActions(url,title){
+  return `<div class="actions"><a href="${esc(url)}" target="_blank" rel="noopener">Review PDF</a>
+    <button type="button" class="alt" data-share-document="${esc(url)}" data-document-title="${esc(title)}">Share PDF</button></div>`;
+}
+
+async function openCrewProject(id){
+  $('#screen').innerHTML='<section class="card"><button class="alt" onclick="crewProjectsPage()">← Projects</button><div id="crew-project-folder">Loading project…</div></section>';
+  const panel=$('#crew-project-folder');
+  try{
+    const [{job,prestarts,prestartsLinked,plans},assigned]=await Promise.all([
+      api('/crew-projects/'+id),api('/job-swms')
+    ]);
+    if(!panel.isConnected)return;
+    const swms=assigned.filter(item=>item.job_id===id);
+    panel.innerHTML=`<h2>${esc(job.name)}</h2>
+      <h3>SWMS</h3>${swms.map(item=>`<div class="line"><b>${esc(item.title)}</b>
+        <p>${esc(item.status)}</p><button type="button" class="alt" onclick="openJobSwms(${item.id},${id},false,true)">Open SWMS record</button>
+        ${item.version?projectPdfActions('/api/job-swms/'+item.id+'/versions/'+item.version+'/pdf',item.title+' - '+job.name+' - v'+item.version):''}</div>`).join('')||'<p>No SWMS assigned to you for this project.</p>'}
+      <h3>Daily pre-starts</h3>${prestarts.map(check=>`<div class="line"><b>${esc(check.equipment||'Archived equipment')}</b>
+        <p>${esc(dateLabel(checkDay(check)))} · ${esc(check.employee)}</p>
+        ${projectPdfActions('/api/crew-projects/'+id+'/prestarts/'+check.id+'/pdf','Pre-start - '+check.id+' - '+(check.equipment||'Equipment'))}</div>`).join('')||(prestartsLinked?'<p>No pre-starts recorded for this project.</p>':'<p>The office needs to link the pre-start project to this folder.</p>')}
+      <h3>Plans</h3>${plans.map(plan=>`<div class="line"><b>${esc(plan.filename)}</b>
+        ${projectPdfActions('/api/project-folders/'+id+'/plans/'+plan.id+'?preview=1',plan.filename.replace(/\\.pdf$/i,''))}</div>`).join('')||'<p>No plans attached.</p>'}`;
+    panel.querySelectorAll('[data-share-document]').forEach(button=>{
+      let file;
+      button.onclick=async()=>{
+        if(button.disabled)return;
+        button.disabled=true;
+        try{
+          if(!file){
+            const response=await fetch(button.dataset.shareDocument,{cache:'no-store'});
+            if(!response.ok||!response.headers.get('content-type')?.includes('application/pdf')){
+              const failure=await response.json().catch(()=>null);
+              throw Error(failure?.error||'Could not load this PDF. Try again.');
+            }
+            const title=button.dataset.documentTitle.replace(/[\\/:*?"<>|]/g,'-').slice(0,160);
+            file=new File([await response.blob()],(title||'Project document')+'.pdf',{type:'application/pdf'});
+          }
+          if(!button.isConnected)return;
+          if(navigator.share&&navigator.canShare?.({files:[file]})){
+            if(navigator.userActivation?.isActive===false){
+              button.textContent='PDF ready — tap to share';
+              return;
+            }
+            await navigator.share({files:[file]});
+          }else{
+            const download=document.createElement('a');
+            const url=URL.createObjectURL(file);
+            download.href=url;
+            download.download=file.name;
+            download.click();
+            setTimeout(()=>URL.revokeObjectURL(url),60000);
+            notify('PDF downloaded. Attach it from Downloads to an email or message.');
+          }
+          button.textContent='Share PDF';
+        }catch(error){if(error.name!=='AbortError'&&button.isConnected)notify(error.message,true)}
+        finally{button.disabled=false}
+      };
+    });
+  }catch(error){if(panel.isConnected)panel.textContent=error.message}
+}
+
+function home(){if(me.role==='manager')return managementHome();let mine=records.filter(r=>r.user_id===me.id),submitted=mine.filter(r=>r.status==='submitted'||r.status==='approved').length;$('#screen').innerHTML=`<section class="card hero crew-home-heading"><h2>G'day, ${esc(me.name)} 👋</h2><p>Record your week, plant hours and materials in one place.</p></section>${dailyMotivation()}<div id="morningPermission"></div><section class="grid"><button class="tile" onclick="go('timesheet')"><span>◷</span>Weekly timesheet<small>Hours & signature</small></button><button class="tile" onclick="go('docket')"><span><svg class="excavator-icon" viewBox="0 0 64 48" width="38" height="32" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 36h30M12 31h20l4 5H8zM14 29V18h13l6 11zM18 18v-6h9l4 6M34 17l8-12 9 3 5 18M56 26l-4 9-8-3 2-6M34 17l-5 7"/><rect x="7" y="37" width="32" height="7" rx="3"/><circle cx="14" cy="40.5" r="1"/><circle cx="32" cy="40.5" r="1"/></svg></span>Job Dockets<small>Plant & materials</small></button><button class="tile" onclick="crewProjectsPage()"><span>📁</span>Projects<small>SWMS, pre-starts &amp; plans</small></button><button class="tile" onclick="go('swms')"><span>▤</span>SWMS<small>Safe work method statements</small></button><button class="tile" onclick="go('plant')"><span>✓</span>Daily pre-starts<small>Equipment inspections</small></button><button class="tile" onclick="go('toolbox')"><span>✓</span>Daily Toolbox Talk<small>Create & sign daily talks</small></button><button class="tile" onclick="go('licences')"><span>▣</span>My licences<small>Qualifications & expiry</small></button><button class="tile" onclick="personalDetails()"><span>♙</span>My personal information<small>Contact & emergency details</small></button><button class="tile" onclick="go('forms')"><span>📁</span>Forms<small>Assigned site documents</small></button><button class="tile" onclick="go('history')"><span>◴</span>My history<small>${submitted} submitted</small></button>${me.role==='manager'?'<button class="tile" onclick="go(\'office\')"><span>▦</span>Office dashboard<small>Review submissions</small></button>':''}</section><section class="card"><h2>My recent submissions</h2>${mine.slice(0,4).map(r=>`<div class="line row"><div><b>${r.type==='timesheet'?'Weekly timesheet':'Plant & materials'}</b><div class="muted">${esc(r.week||r.date)}</div></div><span class="pill">${esc(r.status)}</span></div>`).join('')||'<p>No records yet. Start your first timesheet.</p>'}</section>`}
 
 let autoDraft=null,autoBusy=false;
 function draftSnapshot(type){if(type==='timesheet'){let w=$('#week').value;return {w,data:{days:daysData(),signature:signature?$('#sig').toDataURL('image/png'):''}}}let w=$('#dw').value;return {w,data:{job:$('#dj').value.trim(),job_catalog_id:Number($('#djselect')?.value)||null,description:$('#dworks').value.trim(),machines:machineGridData(),materials:[...legacyMaterials,...cartageMaterials(w)],loads:structuredClone(cartageLoads),notes:$('#dn').value,layout:'weekly',photos:docketPhotos}}}

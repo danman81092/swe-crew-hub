@@ -1,3 +1,5 @@
+import { prestartPdf } from './prestart-pdf.js';
+
 export function registerProjects({app, db, auth, manager, fail, docketQuantities}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS project_folders (
@@ -127,6 +129,41 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
     res.json({job,folder,machines,prestarts,plans:findPlans.all(job.id)});
   }));
 
+  function crewProjectAccess(req,res,job) {
+    if (job.active || req.user.role === 'manager') return true;
+    res.status(404).json({error:'Project not found'});
+    return false;
+  }
+
+  app.get('/api/crew-projects',auth,(req,res)=>{
+    res.set('Cache-Control','no-store');
+    res.json(db.prepare("SELECT id,name FROM catalog WHERE kind='job' AND active=1 ORDER BY name COLLATE NOCASE").all());
+  });
+
+  app.get('/api/crew-projects/:id',auth,(req,res)=>withJob(req,res,job=>{
+    if (!crewProjectAccess(req,res,job)) return;
+    const safetyId = findFolder.get(job.id)?.safety_id;
+    const prestarts = safetyId ? findPrestarts.all(safetyId).map(({id,created_at,employee,equipment})=>
+      ({id,created_at,employee,equipment})) : [];
+    res.json({job,prestarts,prestartsLinked:Boolean(safetyId),plans:findPlans.all(job.id)});
+  }));
+
+  const findPrestartPdf = db.prepare(`
+    SELECT p.*,u.name AS employee,e.name AS equipment
+    FROM prestarts p JOIN users u ON u.id=p.user_id
+    LEFT JOIN equipment e ON e.id=p.equipment_id
+    WHERE p.project_id=? AND p.id=?
+  `);
+  app.get('/api/crew-projects/:id/prestarts/:checkId/pdf',auth,(req,res)=>withJob(req,res,job=>{
+    if (!crewProjectAccess(req,res,job)) return;
+    const safetyId = findFolder.get(job.id)?.safety_id;
+    const check = safetyId && findPrestartPdf.get(safetyId,Number(req.params.checkId));
+    if (!check) return res.status(404).json({error:'Pre-start not found'});
+    prestartPdf(job.name,check)
+      .then(bytes=>res.type('application/pdf').send(Buffer.from(bytes)))
+      .catch(error=>fail(res,error));
+  }));
+
   app.put('/api/project-folders/:id',auth,manager,(req,res)=>withJob(req,res,job=>{
     const {notes,schedule} = req.body;
     const safetyId = req.body.safety_id == null ? null : Number(req.body.safety_id);
@@ -165,9 +202,11 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
     res.json({id:result.lastInsertRowid});
   }));
 
-  app.get('/api/project-folders/:id/plans/:planId',auth,manager,(req,res)=>withJob(req,res,job=>{
+  app.get('/api/project-folders/:id/plans/:planId',auth,(req,res)=>withJob(req,res,job=>{
+    if (!crewProjectAccess(req,res,job)) return;
     const plan = db.prepare('SELECT filename,pdf FROM project_plans WHERE job_id=? AND id=?').get(job.id,Number(req.params.planId));
     if (!plan) return res.status(404).json({error:'Plan not found'});
+    if (req.query.preview === '1') return res.type('application/pdf').send(plan.pdf);
     res.attachment(plan.filename).send(plan.pdf);
   }));
 }
