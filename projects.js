@@ -156,19 +156,12 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
     res.json({job,folder,machines,prestarts,costing,plans:findPlans.all(job.id)});
   }));
 
-  function crewProjectAccess(req,res,job) {
-    if (job.active || req.user.role === 'manager') return true;
-    res.status(404).json({error:'Project not found'});
-    return false;
-  }
-
   app.get('/api/crew-projects',auth,(req,res)=>{
     res.set('Cache-Control','no-store');
-    res.json(db.prepare("SELECT id,name FROM catalog WHERE kind='job' AND active=1 ORDER BY name COLLATE NOCASE").all());
+    res.json(db.prepare("SELECT id,name,active FROM catalog WHERE kind='job' ORDER BY active DESC,name COLLATE NOCASE").all());
   });
 
   app.get('/api/crew-projects/:id',auth,(req,res)=>withJob(req,res,job=>{
-    if (!crewProjectAccess(req,res,job)) return;
     const safetyId = findFolder.get(job.id)?.safety_id;
     const prestarts = safetyId ? findPrestarts.all(safetyId).map(({id,created_at,employee,equipment})=>
       ({id,created_at,employee,equipment})) : [];
@@ -182,7 +175,6 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
     WHERE p.project_id=? AND p.id=?
   `);
   app.get('/api/crew-projects/:id/prestarts/:checkId/pdf',auth,(req,res)=>withJob(req,res,job=>{
-    if (!crewProjectAccess(req,res,job)) return;
     const safetyId = findFolder.get(job.id)?.safety_id;
     const check = safetyId && findPrestartPdf.get(safetyId,Number(req.params.checkId));
     if (!check) return res.status(404).json({error:'Pre-start not found'});
@@ -225,7 +217,6 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
   }));
 
   app.get('/api/project-folders/:id/plans/:planId',auth,(req,res)=>withJob(req,res,job=>{
-    if (!crewProjectAccess(req,res,job)) return;
     const plan = db.prepare('SELECT filename,pdf FROM project_plans WHERE job_id=? AND id=?').get(job.id,Number(req.params.planId));
     if (!plan) return res.status(404).json({error:'Plan not found'});
     if (req.query.preview === '1') return res.type('application/pdf').send(plan.pdf);

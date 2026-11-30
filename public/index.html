@@ -864,7 +864,7 @@ async function crewProjectsPage(){
   try{
     const projects=await api('/crew-projects');
     if(!list.isConnected)return;
-    list.innerHTML=projects.map(project=>`<button class="folder" onclick="openCrewProject(${project.id})">📁 ${esc(project.name)}</button>`).join('')||'<p>No active projects.</p>';
+    list.innerHTML=projects.map(project=>`<button class="folder" onclick="openCrewProject(${project.id})">📁 ${esc(project.name)}${project.active ? '' : ' (Archived)'}</button>`).join('')||'<p>No projects.</p>';
   }catch(error){if(list.isConnected)list.textContent=error.message}
 }
 
@@ -883,6 +883,7 @@ async function openCrewProject(id){
     if(!panel.isConnected)return;
     const swms=assigned.filter(item=>item.job_id===id);
     panel.innerHTML=`<h2>${esc(job.name)}</h2>
+      ${job.active ? '' : '<p class="muted">Archived</p>'}
       <h3>SWMS</h3>${swms.map(item=>`<div class="line"><b>${esc(item.title)}</b>
         <p>${esc(item.status)}</p><button type="button" class="alt" onclick="openJobSwms(${item.id},${id},false,true)">Open SWMS record</button>
         ${item.version?projectPdfActions('/api/job-swms/'+item.id+'/versions/'+item.version+'/pdf',item.title+' - '+job.name+' - v'+item.version):''}</div>`).join('')||'<p>No SWMS assigned to you for this project.</p>'}
