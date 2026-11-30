@@ -172,7 +172,7 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
     const safetyId = findFolder.get(job.id)?.safety_id;
     const prestarts = safetyId ? findPrestarts.all(safetyId).map(({id,created_at,employee,equipment})=>
       ({id,created_at,employee,equipment})) : [];
-    res.json({job,prestarts,prestartsLinked:Boolean(safetyId),plans:findPlans.all(job.id)});
+    res.json({job,prestarts,plans:findPlans.all(job.id)});
   }));
 
   const findPrestartPdf = db.prepare(`
@@ -193,22 +193,17 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
 
   app.put('/api/project-folders/:id',auth,manager,(req,res)=>withJob(req,res,job=>{
     const {notes,schedule} = req.body;
-    const safetyId = req.body.safety_id == null ? null : Number(req.body.safety_id);
     if (typeof notes !== 'string' || typeof schedule !== 'string' || notes.length > 20000 || schedule.length > 20000) {
       throw Error('Notes and schedule can each contain up to 20,000 characters.');
     }
-    if (safetyId !== null && !db.prepare('SELECT 1 FROM safety_projects WHERE id=?').get(safetyId)) {
-      throw Error('Choose an existing pre-start project.');
-    }
-    const linked = db.prepare('SELECT job_id FROM project_folders WHERE safety_id=?').get(safetyId);
-    if (linked && linked.job_id !== job.id) throw Error('That pre-start project is already linked to another folder.');
-    if (!safetyId && !notes.trim() && !schedule.trim()) {
-      db.prepare('DELETE FROM project_folders WHERE job_id=?').run(job.id);
-    } else {
+    const folder = findFolder.get(job.id);
+    if (folder?.safety_id || notes.trim() || schedule.trim()) {
       db.prepare(`
-        INSERT INTO project_folders(job_id,safety_id,notes,schedule) VALUES (?,?,?,?)
-        ON CONFLICT(job_id) DO UPDATE SET safety_id=excluded.safety_id,notes=excluded.notes,schedule=excluded.schedule
-      `).run(job.id,safetyId,notes,schedule);
+        INSERT INTO project_folders(job_id,notes,schedule) VALUES (?,?,?)
+        ON CONFLICT(job_id) DO UPDATE SET notes=excluded.notes,schedule=excluded.schedule
+      `).run(job.id,notes,schedule);
+    } else if (folder) {
+      db.prepare('DELETE FROM project_folders WHERE job_id=?').run(job.id);
     }
     res.json({ok:true});
   }));

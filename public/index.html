@@ -875,7 +875,7 @@ async function openCrewProject(id){
   $('#screen').innerHTML='<section class="card"><button class="alt" onclick="crewProjectsPage()">← Projects</button><div id="crew-project-folder">Loading project…</div></section>';
   const panel=$('#crew-project-folder');
   try{
-    const [{job,prestarts,prestartsLinked,plans},assigned]=await Promise.all([
+    const [{job,prestarts,plans},assigned]=await Promise.all([
       api('/crew-projects/'+id),api('/job-swms')
     ]);
     if(!panel.isConnected)return;
@@ -886,7 +886,7 @@ async function openCrewProject(id){
         ${item.version?projectPdfActions('/api/job-swms/'+item.id+'/versions/'+item.version+'/pdf',item.title+' - '+job.name+' - v'+item.version):''}</div>`).join('')||'<p>No SWMS assigned to you for this project.</p>'}
       <h3>Daily pre-starts</h3>${prestarts.map(check=>`<div class="line"><b>${esc(check.equipment||'Archived equipment')}</b>
         <p>${esc(dateLabel(checkDay(check)))} · ${esc(check.employee)}</p>
-        ${projectPdfActions('/api/crew-projects/'+id+'/prestarts/'+check.id+'/pdf','Pre-start - '+check.id+' - '+(check.equipment||'Equipment'))}</div>`).join('')||(prestartsLinked?'<p>No pre-starts recorded for this project.</p>':'<p>The office needs to link the pre-start project to this folder.</p>')}
+        ${projectPdfActions('/api/crew-projects/'+id+'/prestarts/'+check.id+'/pdf','Pre-start - '+check.id+' - '+(check.equipment||'Equipment'))}</div>`).join('')||'<p>No pre-starts recorded for this project.</p>'}
       <h3>Plans</h3>${plans.map(plan=>`<div class="line"><b>${esc(plan.filename)}</b>
         ${projectPdfActions('/api/project-folders/'+id+'/plans/'+plan.id+'?preview=1',plan.filename.replace(/\\.pdf$/i,''))}</div>`).join('')||'<p>No plans attached.</p>'}`;
     panel.querySelectorAll('[data-share-document]').forEach(button=>{
@@ -1562,14 +1562,7 @@ async function openProjectFolder(id) {
         <textarea id="project-notes" name="notes" rows="4" maxlength="20000">${esc(folder?.notes||'')}</textarea>
         <label for="project-schedule">Schedule and upcoming work</label>
         <textarea id="project-schedule" name="schedule" rows="4" maxlength="20000">${esc(folder?.schedule||'')}</textarea>
-        <label for="project-safety-id">Pre-start project</label>
-        <select id="project-safety-id" name="safety_id">
-          <option value="">Choose a client / project</option>
-          ${register.projects.map(project=>`<option value="${project.id}" ${project.id===safetyId?'selected':''}>${esc(safetyLabels.get(project.client_id)+' / '+project.name)}${project.active?'':' (Archived)'}</option>`).join('')}
-        </select>
-        <p class="muted">Link the project your crew selects on machine pre-starts to see its existing and future records here.</p>
         <button type="submit">Save project details</button>
-        <button type="button" class="alt" onclick="manageSafety()">Manage clients &amp; pre-start projects</button>
       </form>
       <h3>Plans</h3>
       <form id="project-plan-upload">
@@ -1580,7 +1573,7 @@ async function openProjectFolder(id) {
       ${plans.map(plan=>`<div class="line"><a href="/api/project-folders/${id}/plans/${plan.id}" download>${esc(plan.filename)}</a><p>${esc(displayStamp(plan.uploaded_at))}</p></div>`).join('')||'<p id="no-project-plans">No plans attached.</p>'}
       <details><summary>Machine hours (${machines.reduce((sum,row)=>sum+row.hours,0).toFixed(2)} hrs)</summary>${projectHoursTable(machines)}</details>
       <details><summary>Machine pre-starts (${prestarts.length})</summary>
-        ${safetyId?`<button class="alt" onclick="openProjectPrestarts(${safetyId})">View full checklists, photos and signatures</button>`:'<p>Link a pre-start project to see its records.</p>'}
+        ${safetyId?`<button class="alt" onclick="openProjectPrestarts(${safetyId})">View full checklists, photos and signatures</button>`:''}
         ${prestarts.map(check=>`<div class="line"><b>${esc(check.equipment||'Archived equipment')}</b>
           <p>${esc(check.employee+' · '+displayStamp(check.created_at))} · ${check.hours} hrs on meter</p>
           <p>${check.defects.length?'Defects: '+esc(check.defects.join(', ')):'No defects recorded'}${check.notes?' · '+esc(check.notes):''}</p></div>`).join('')}
@@ -1617,7 +1610,7 @@ async function openProjectFolder(id) {
       const fields=Object.fromEntries(new FormData(event.currentTarget));
       button.disabled=true;
       try {
-        await api('/project-folders/'+id,{method:'PUT',body:JSON.stringify({...fields,safety_id:Number(fields.safety_id)||null})});
+        await api('/project-folders/'+id,{method:'PUT',body:JSON.stringify(fields)});
         notify('Project details saved');
         if(panel.isConnected)await openProjectFolder(id);
       } catch(error) {
