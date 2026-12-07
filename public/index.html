@@ -213,28 +213,56 @@ async function costJobForm(id,fromJobs=false,project=null){
     };
   }catch(error){notify(error.message,true)}
 }
-async function costRateForm(kind='machine'){
+async function costRateForm(kind='machine',selection=null){
   try {
     const {catalog,rates}=await api('/costing');
     const material=kind==='material';
     const items=catalog.filter(item=>item.kind===kind);
-    const units=material?['tonnes','m³','meters','each']:['hours'];
+    const units=selection?[selection.unit]:material?['tonnes','m³','meters','each']:['hours'];
+    const savedRates=rates.filter(rate=>rate.kind===kind);
     $('#screen').innerHTML=`<section class="card">
-      <button class="alt" onclick="costingPage()">← Job costing</button>
+      <button type="button" class="alt" id="rate-back">← ${selection?'Project costing':'Job costing'}</button>
       <h2>${material?'Material rates':'Machine hourly rates'}</h2>
-      <p>Rates are ex GST. Changing a rate recalculates existing docket totals that use it.</p>
+      <p>Rates are ex GST and shared across projects. Saving a rate recalculates matching docket entries that use the shared rate.</p>
+      ${material?'<p>For loads with a rate entered on the docket, edit that rate on the docket.</p>':''}
       <form id="rateform">
         <label for="rate-name">${material?'Material':'Equipment or labour'}</label>
-        <input id="rate-name" name="name" list="costitems" maxlength="200" required>
+        <input id="rate-name" name="name" list="costitems" maxlength="200" ${selection?'readonly':''} required>
         <datalist id="costitems">${items.map(item=>`<option value="${esc(item.name)}">`).join('')}${material?'':'<option value="Labour">'}</datalist>
-        <label for="rate-unit">Unit</label><select id="rate-unit" name="unit">${units.map(unit=>`<option>${unit}</option>`).join('')}</select>
+        <label for="rate-unit">Unit</label><select id="rate-unit" name="unit">${units.map(unit=>`<option>${esc(unit)}</option>`).join('')}</select>
         <label for="rate-amount">Rate per unit ex GST</label><input id="rate-amount" name="rate" type="number" min="0" step=".01" required>
         <button type="submit">Save rate</button>
       </form>
-      <h3>Saved rates</h3>
-      ${rates.filter(rate=>rate.kind===kind).map(rate=>`<div class="line">${esc(items.find(item=>item.name.trim().toLowerCase()===rate.name)?.name||rate.name)} · ${costMoney(rate.rate)} / ${esc(rate.unit)}</div>`).join('')||'<p>No rates saved yet.</p>'}
+      ${selection?'':`<h3>Saved rates</h3>
+      ${savedRates.map((rate,index)=>`<div class="line">${esc(items.find(item=>item.name.trim().toLowerCase()===rate.name)?.name||rate.name)} · ${costMoney(rate.rate)} / ${esc(rate.unit)}
+        <button type="button" class="alt" data-saved-rate="${index}">Edit rate</button></div>`).join('')||'<p>No rates saved yet.</p>'}`}
     </section>`;
     const form=$('#rateform');
+    const returnToJob=()=>costJobView(selection.jobId);
+    $('#rate-back').onclick=selection?returnToJob:()=>costingPage();
+    const fields=form.elements;
+    const loadRate=()=>{
+      const name=fields.namedItem('name').value.trim().toLowerCase();
+      const rate=savedRates.find(rate=>rate.name===name&&rate.unit===fields.unit.value);
+      fields.rate.value=rate?.rate??'';
+    };
+    if(selection){
+      fields.namedItem('name').value=selection.name;
+      loadRate();
+    }else{
+      fields.namedItem('name').addEventListener('input',loadRate);
+      fields.unit.onchange=loadRate;
+      $('#screen').querySelectorAll('[data-saved-rate]').forEach(button=>{
+        button.onclick=()=>{
+          const rate=savedRates[button.dataset.savedRate];
+          fields.namedItem('name').value=items.find(item=>item.name.trim().toLowerCase()===rate.name)?.name||rate.name;
+          if(!units.includes(rate.unit))fields.unit.add(new Option(rate.unit,rate.unit));
+          fields.unit.value=rate.unit;
+          loadRate();
+          fields.rate.focus();
+        };
+      });
+    }
     form.onsubmit=async event=>{
       event.preventDefault();
       const button=event.submitter;
@@ -242,7 +270,7 @@ async function costRateForm(kind='machine'){
       try {
         await post('/costing/rate',{kind,...Object.fromEntries(new FormData(form))});
         notify('Rate saved');
-        if(form.isConnected)await costRateForm(kind);
+        if(form.isConnected)await (selection?returnToJob():costRateForm(kind));
       } catch(error) {
         notify(error.message,true);
       } finally { button.disabled=false; }
@@ -268,7 +296,7 @@ function jobCostTotals(lines,kind,quantities=[]){
   function getItem(name){
     const label=name.trim();
     const key=label.toLowerCase();
-    if(!items.has(key))items.set(key,{name:label,quantities:[],amount:0,missing:false,priced:false});
+    if(!items.has(key))items.set(key,{kind,name:label,quantities:[],rates:new Map(),amount:0,missing:false,priced:false});
     return items.get(key);
   }
   for(const quantity of quantities){
@@ -276,6 +304,10 @@ function jobCostTotals(lines,kind,quantities=[]){
   }
   for(const line of lines.filter(line=>line.kind===kind)){
     const item=getItem(line.name);
+    if(line.unit&&['machine','material'].includes(kind)){
+      const missingRate=(item.rates.get(line.unit)??false)||line.rate===null;
+      item.rates.set(line.unit,missingRate);
+    }
     item.amount+=line.amount??0;
     item.missing||=line.amount===null;
     item.priced||=line.amount!==null;
@@ -290,7 +322,8 @@ function jobTotalsTable(title,items,quantityLabel){
     <thead><tr><th scope="col">Item</th>${quantityLabel?`<th scope="col">${quantityLabel}</th>`:''}<th scope="col">Amount ex GST</th></tr></thead>
     <tbody>${items.map(item=>`<tr><td>${esc(item.name)}${item.status?`<br><small>${esc(item.status)}</small>`:''}</td>
       ${quantityLabel?`<td>${esc(item.quantities.join(' + ')||'—')}</td>`:''}
-      <td>${item.priced?costMoney(item.amount):'—'}${item.missing?` <small>${esc(item.issue||'Incomplete')}</small>`:''}</td></tr>`).join('')}</tbody>
+      <td>${item.priced?costMoney(item.amount):'—'}${item.missing?` <small>${esc(item.issue||'Incomplete')}</small>`:''}
+      ${[...(item.rates||[])].map(([unit,missing])=>`<div><button type="button" class="alt" data-rate-kind="${item.kind}" data-rate-name="${esc(item.name)}" data-rate-unit="${esc(unit)}">${missing?'Add rate':'Edit rate'}${item.rates.size>1?' ('+esc(unit)+')':''}</button></div>`).join('')}</td></tr>`).join('')}</tbody>
     <tfoot><tr><th scope="row" colspan="${quantityLabel?2:1}">${costLabel}</th><td><strong>${costMoney(amount)}</strong></td></tr></tfoot>
   </table>`:'<p>None recorded.</p>');
 }
@@ -427,7 +460,11 @@ async function renderXeroDraftReview(panel,jobId,organisation,showAmounts){
   }catch(error){if(review.isConnected)review.textContent=error.message}
 }
 
-async function costJobView(id){try{let {job:j,lines,machineHours,materialQuantities}=await api('/costing/job/'+id),quantities=jobQuantitySummary(materialQuantities,false),total=lines.reduce((a,x)=>a+(x.amount??0),0),missing=lines.filter(x=>x.amount===null),draft=lines.filter(x=>['draft','returned'].includes(x.status)).reduce((a,x)=>a+(x.amount??0),0),target=j.budget*(1-j.margin/100),machineTotal=lines.filter(x=>x.kind==='machine').reduce((a,x)=>a+(x.amount??0),0),days={};for(let x of lines)(days[x.day]??=[]).push(x);$('#screen').innerHTML='<section class="card"><button class="alt" onclick="costingPage()">← Job costing</button><h2>'+esc(j.name)+'</h2><p>'+esc(j.client)+' · management only · ex GST</p><button class="alt" onclick="costJobForm('+id+')">Edit job settings</button>'+jobMarginSummary(j,total)+'<div class="grid">'+[['Machine hours × hourly rate',machineTotal],['Other recorded amounts',total-machineTotal],['Total recorded to date',total],...(j.budget>0?[['Contract value',j.budget],['Contract less recorded amounts',j.budget-total],['Remaining target budget',target-total]]:[])].map(([k,v])=>'<div class="card"><small>'+k+'</small><div class="number">'+costMoney(v)+'</div></div>').join('')+'</div><p>Hourly-rate jobs do not need a contract value. Includes '+costMoney(draft)+' unapproved draft/returned costs.</p><p>Machine totals use hours entered on plant dockets, not timesheet hours alone. These rates represent recorded job value, not actual operating cost or profit. Unrecorded work and missing rates are excluded.</p>'+(missing.length?'<p style="color:#d77722"><b>Missing rates or quantities — estimates incomplete:</b> '+esc([...new Set(missing.map(x=>x.name+' / '+x.unit))].join(', '))+'</p>':'')+'<button class="alt" onclick="costRateForm()">Manage rates</button><h3>Daily recorded amounts</h3>'+jobDailyCostTables(days)+'<h3>Add other expense</h3><form id="extraform"><label>Date</label><input name="day" type="date" value="'+today()+'" required><label>Description</label><input name="label" required><label>Cost ex GST</label><input name="amount" type="number" min="0" step=".01" required><button>Add expense</button></form>'+jobProjectTotals(lines,machineHours,quantities,j.start_day)+'<h3>Xero draft invoice</h3><button class="alt" id="xero-open">Prepare Xero draft</button><div id="xero-invoice-panel"></div></section>';$('#xero-open').onclick=()=>xeroInvoiceSetup(id);$('#extraform').onsubmit=async e=>{e.preventDefault();try{await post('/costing/extra',{...Object.fromEntries(new FormData(e.target)),job_id:id});costJobView(id)}catch(e){notify(e.message,true)}}}catch(e){notify(e.message,true)}}
+async function costJobView(id){try{let {job:j,lines,machineHours,materialQuantities}=await api('/costing/job/'+id),quantities=jobQuantitySummary(materialQuantities,false),total=lines.reduce((a,x)=>a+(x.amount??0),0),missing=lines.filter(x=>x.amount===null),draft=lines.filter(x=>['draft','returned'].includes(x.status)).reduce((a,x)=>a+(x.amount??0),0),target=j.budget*(1-j.margin/100),machineTotal=lines.filter(x=>x.kind==='machine').reduce((a,x)=>a+(x.amount??0),0),days={};for(let x of lines)(days[x.day]??=[]).push(x);$('#screen').innerHTML='<section class="card"><button class="alt" onclick="costingPage()">← Job costing</button><h2>'+esc(j.name)+'</h2><p>'+esc(j.client)+' · management only · ex GST</p><button class="alt" onclick="costJobForm('+id+')">Edit job settings</button>'+jobMarginSummary(j,total)+'<div class="grid">'+[['Machine hours × hourly rate',machineTotal],['Other recorded amounts',total-machineTotal],['Total recorded to date',total],...(j.budget>0?[['Contract value',j.budget],['Contract less recorded amounts',j.budget-total],['Remaining target budget',target-total]]:[])].map(([k,v])=>'<div class="card"><small>'+k+'</small><div class="number">'+costMoney(v)+'</div></div>').join('')+'</div><p>Hourly-rate jobs do not need a contract value. Includes '+costMoney(draft)+' unapproved draft/returned costs.</p><p>Machine totals use hours entered on plant dockets, not timesheet hours alone. These rates represent recorded job value, not actual operating cost or profit. Unrecorded work and missing rates are excluded.</p>'+(missing.length?'<p style="color:#d77722"><b>Missing rates or quantities — estimates incomplete:</b> '+esc([...new Set(missing.map(x=>x.name+' / '+x.unit))].join(', '))+'</p>':'')+'<button class="alt" onclick="costRateForm()">Manage rates</button><h3>Daily recorded amounts</h3>'+jobDailyCostTables(days)+'<h3>Add other expense</h3><form id="extraform"><label>Date</label><input name="day" type="date" value="'+today()+'" required><label>Description</label><input name="label" required><label>Cost ex GST</label><input name="amount" type="number" min="0" step=".01" required><button>Add expense</button></form>'+jobProjectTotals(lines,machineHours,quantities,j.start_day)+'<h3>Xero draft invoice</h3><button class="alt" id="xero-open">Prepare Xero draft</button><div id="xero-invoice-panel"></div></section>';$('#screen').querySelectorAll('[data-rate-kind]').forEach(button=>{
+    const {rateKind,rateName,rateUnit}=button.dataset;
+    button.onclick=()=>costRateForm(rateKind,{jobId:id,name:rateName,unit:rateUnit});
+  });
+  $('#xero-open').onclick=()=>xeroInvoiceSetup(id);$('#extraform').onsubmit=async e=>{e.preventDefault();try{await post('/costing/extra',{...Object.fromEntries(new FormData(e.target)),job_id:id});costJobView(id)}catch(e){notify(e.message,true)}}}catch(e){notify(e.message,true)}}
 
 function managementHome(){let active=records.filter(r=>r.type==='timesheet'&&r.status==='approved'&&!r.data.archivedAt),pending=records.filter(r=>r.type==='timesheet'&&r.status==='submitted');$('#screen').innerHTML='<section class="card hero"><div class="eyebrow">ADMINISTRATOR</div><h1>Welcome back 👋</h1><p>Manage your crew, projects and weekly payroll.</p></section><section class="card"><button class="alt" onclick="testMorningPush()">🔔 Send test notification to this device</button></section><section class="grid">'+[['Awaiting approval',pending.length],['Employees',users.filter(u=>u.role!=='manager'&&u.active).length],['Approved for payroll',active.length],['Job dockets',records.filter(r=>r.type==='docket'&&r.status!=='draft').length]].map(([label,n])=>'<div class="card"><div class="muted">'+label+'</div><div class="number">'+n+'</div></div>').join('')+'</section><section class="grid">'+[['people','👥','Employees','Individual employee folders'],['approvals','✓','Timesheets awaiting approval',pending.length+' ready for review'],['jobs','▤','Projects','Dockets, pre-starts, SWMS & plans'],['swms','▤','SWMS','Safe work method statements'],['costing','＄','Job Costing & Profitability','Private live costs and margins'],['payroll','＄','Payroll','Weekly hours and exports'],['archives','▣','Archives','Historical employee records'],['settings','⚙','Settings','Employees, plant & materials'],['compliance','✓','Compliance','Licence expiry & qualifications'],['plant','▤','Manage Equipment','Fleet, servicing, pre-starts & dockets'],['services','⚙','Service tracker','Upcoming & overdue services'],['toolbox','✓','Daily Toolbox Talk','Create and review talks'],['projectcompliance','📁','Safety records','Client toolbox talks and pre-starts']].map(([id,icon,label,desc])=>'<button class="tile" onclick="go(\''+id+'\')"><span>'+icon+'</span>'+label+'<small>'+desc+'</small></button>').join('')+'</section>'}
 function managementPayroll(){let rs=records.filter(r=>r.type==='timesheet'&&r.status==='approved'&&!r.data.archivedAt);$('#screen').innerHTML='<section class="card"><h2>Payroll — approved timesheets</h2><button onclick="payroll()">Weekly payroll CSV</button>'+ (rs.map(officeRecord).join('')||'<p>No timesheets awaiting payroll.</p>')+'</section>'}
