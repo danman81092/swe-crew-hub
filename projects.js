@@ -102,6 +102,7 @@ export function registerProjects({app, db, auth, manager, fail, docketQuantities
       ...record,
       data:{
         job:data.job,
+        job_catalog_id:data.job_catalog_id,
         description:data.description||'',
         machines:quantities(data.machines),
         materials:quantities(data.materials),

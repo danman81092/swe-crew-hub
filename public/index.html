@@ -1168,7 +1168,7 @@ function projectQuantityTables(lines){
     docketQuantityTable('Crushed rock and other materials',totals.filter(item=>item.kind==='material'));
 }
 
-function docketRecordView(record){
+function docketRecordView(record,crewView=false){
   const d=record.data;
   const lines=docketQuantityLines(record);
   return `<p><b>Project</b> ${esc(d.job)} · Week commencing ${esc(dateLabel(recWeek(record)))}</p>
@@ -1178,7 +1178,7 @@ function docketRecordView(record){
     <h3>Docket totals</h3>
     ${projectQuantityTables(lines)}
     ${d.notes?`<h3>Notes</h3><p style="white-space:pre-wrap">${esc(d.notes)}</p>`:''}
-    ${cartageView(d.loads)}${photoView(d.photos)}`;
+    ${crewView?'':cartageView(d.loads)+photoView(d.photos)}`;
 }
 
 function viewRecord(id){let r=records.find(x=>x.id===id);let d=r.data;let content=r.type==='timesheet'?`<p>Total: <b>${d.days.reduce((s,x)=>s+hours(x),0).toFixed(2)} hours</b></p>${d.days.map((day,index)=>timesheetDayView(day,recWeek(r),index)).join('')}${d.signature?`<p>${d.adminCorrected?'Original employee signature — hours subsequently corrected by management':'Signed:'}</p><img style="width:100%;max-width:380px;background:white;border-radius:12px" src="${d.signature}">`:''}`:docketRecordView(r);$('#screen').innerHTML=`<section class="card"><button class="alt" onclick="go('${me.role==='manager'?(page==='approvals'?'approvals':'office'):'history'}')">← Back</button><h2>${esc(r.employee)} · ${esc(r.type)}</h2><span class="pill">${esc(r.status)}</span>${content}<div class="actions"><button class="alt" onclick="audit(${id})">View change history</button></div><div id="audit"></div></section>`}
@@ -1260,6 +1260,16 @@ function setupDocketCrewEntries(shared=false) {
   refresh();
 }
 
+let crewDocketRows=[];
+
+function viewCrewDocket(id){
+  const row=[...mineDockets(),...crewDocketRows].find(docket=>docket.id===id);
+  if(!row)return;
+  $('#screen').innerHTML=`<section class="card"><button class="alt" onclick="docket()">← Job Dockets</button>
+    <h2>${esc(row.data.job)}</h2><p>${esc(row.employee)} · ${esc(row.status)}</p>
+    ${docketRecordView(row,!mineDockets().some(docket=>docket.id===id))}</section>`;
+}
+
 async function docket(){
   activeDocket=null;
   const screen=$('#screen');
@@ -1271,15 +1281,21 @@ async function docket(){
   let crewError='';
   try { crew=await api('/project-dockets'); } catch(error) { crewError=error.message; }
   if(!loading.isConnected)return;
-  const dockets=mineDockets();
+  crewDocketRows=crew;
+  const dockets=[...mineDockets(),...crew].sort((a,b)=>recWeek(b).localeCompare(recWeek(a))||b.id-a.id);
   const projects=catalog.filter(item=>item.kind==='job');
+  const matchesProject=(row,project)=>row.data.job_catalog_id
+    ?Number(row.data.job_catalog_id)===project.id
+    :String(row.data.job||'').trim().toLowerCase()===project.name.trim().toLowerCase();
+  const docketButton=row=>`<button class="alt" onclick="viewCrewDocket(${row.id})">
+    ${esc(row.employee)} · ${esc(weekLabel(recWeek(row)))} · ${esc(row.status)}
+  </button>`;
+
   const cards=projects.map(project=>{
-    const entries=[...dockets,...crew].filter(row=>row.data.job_catalog_id
-      ?Number(row.data.job_catalog_id)===project.id
-      :String(row.data.job||'').trim().toLowerCase()===project.name.trim().toLowerCase());
+    const entries=dockets.filter(row=>matchesProject(row,project));
     const weeks=[...new Set([weekOf(today()),...entries.map(recWeek)])].sort().reverse();
     const pending=entries.filter(editable).map(recWeek).sort().at(-1);
-    const selected=pending||weekOf(today());
+    const selected=pending||(entries.length?recWeek(entries[0]):weekOf(today()));
     return `<div class="line docket-list-card"><div class="docket-list-main">
       <h3 class="docket-project-name">${esc(project.name)}</h3>
       ${weeks.length>1?`<label for="project-week-${project.id}">Week commencing</label>`:''}
@@ -1287,17 +1303,19 @@ async function docket(){
         ${weeks.map(week=>`<option value="${esc(week)}" ${week===selected?'selected':''}>${esc(weekLabel(week))}</option>`).join('')}
       </select>
       <button class="alt" onclick="openSharedDocket(${project.id})">Open docket</button>
+      ${entries.length?`<details><summary>Saved dockets (${entries.length})</summary>
+        <div class="actions">${entries.map(docketButton).join('')}</div></details>`:''}
     </div></div>`;
   }).join('');
-  const oneOffs=dockets.filter(row=>!projects.some(project=>row.data.job_catalog_id
-    ?Number(row.data.job_catalog_id)===project.id
-    :String(row.data.job||'').trim().toLowerCase()===project.name.trim().toLowerCase()));
+  const oneOffs=dockets.filter(row=>!projects.some(project=>matchesProject(row,project)));
   $('#screen').innerHTML='<section class="card hero"><h2>Job Dockets</h2></section><section class="card"><button onclick="openDocket()">+ Create new docket</button>'+cards+
     oneOffs.map(row=>`<div class="line docket-list-card"><div class="docket-list-main">
       <h3 class="docket-project-name">${esc(row.data.job)}</h3>
-      <button class="alt" onclick="${editable(row)||row.status==='submitted'?'openDocket':'viewRecord'}(${row.id})">${editable(row)?'Open draft':'View docket'}</button>
+      ${docketButton(row)}
+      ${row.user_id===me.id&&(editable(row)||row.status==='submitted')
+        ?`<button class="alt" onclick="openDocket(${row.id})">${editable(row)?'Open draft':'Correct docket'}</button>`:''}
     </div></div>`).join('')+
-    (crewError?'<p>Could not load crew docket weeks. '+esc(crewError)+'</p>':'')+'</section>';
+    (crewError?'<p>Could not load crew dockets. '+esc(crewError)+'</p>':'')+'</section>';
 }
 
 
