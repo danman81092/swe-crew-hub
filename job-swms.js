@@ -274,7 +274,7 @@ export function registerJobSwms({app,db,auth,manager,fail,validFormPdf,createPro
       !/^[0-9a-f-]{36}$/.test(submissionId)||typeof name!=='string'||!name.trim()||name.length>150||
       typeof role!=='string'||!role.trim()||role.length>100||typeof signature!=='string'||
       signature.length>1000000||!/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(signature)){
-      throw Error('Enter the signer’s name and role, confirm review and draw a signature.');
+      throw Error('Enter the signer’s name and work role or company, confirm review and draw a signature.');
     }
     signOnSite.immediate(req.params.id,req.user.id,{version,submissionId,name,role,signature});
     res.json({ok:true});

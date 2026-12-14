@@ -749,7 +749,7 @@ async function openJobSwms(id,jobId,fromNotifications=false,fromProject=false,si
       ${submissionId?`<form id="job-swms-sign"><h3>Site sign-on</h3>
         <p>Hand the device to the person signing so they can review and sign the SWMS themselves.</p>
         <label for="site-signer-name">Full name</label><input id="site-signer-name" name="name" maxlength="150" required>
-        <label for="site-signer-role">Work role</label><input id="site-signer-role" name="role" maxlength="100" required>
+        <label for="site-signer-role">Work role / Company</label><input id="site-signer-role" name="role" maxlength="100" required>
         <label><input name="reviewed" type="checkbox" required style="width:auto;min-height:0"> I have reviewed this version of the SWMS and its site controls.</label>
         <canvas id="sig" class="signature" aria-label="Draw your signature"></canvas>
         <button type="button" class="alt" onclick="clearSig()">Clear signature</button>
