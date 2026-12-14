@@ -36,24 +36,34 @@ export function registerJobSwms({app,db,auth,manager,fail,validFormPdf,createPro
       PRIMARY KEY(assignment_id,version,user_id),
       FOREIGN KEY(assignment_id,version) REFERENCES job_swms_versions(assignment_id,version)
     );
+    CREATE TABLE IF NOT EXISTS job_swms_site_signatures (
+      assignment_id INTEGER NOT NULL, version INTEGER NOT NULL, submission_id TEXT NOT NULL,
+      recorded_by INTEGER NOT NULL REFERENCES users(id),
+      name TEXT NOT NULL, role TEXT NOT NULL, signature TEXT NOT NULL,
+      signed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY(assignment_id,version,submission_id),
+      FOREIGN KEY(assignment_id,version) REFERENCES job_swms_versions(assignment_id,version)
+    );
   `);
-  const select='SELECT a.id,a.job_id,a.document_id,a.required,d.title,c.name AS job FROM job_swms a JOIN catalog c ON c.id=a.job_id JOIN swms_documents d ON d.id=a.document_id';
+  const select='SELECT a.id,a.job_id,a.document_id,a.required,d.title,c.name AS job,c.active AS job_active FROM job_swms a JOIN catalog c ON c.id=a.job_id JOIN swms_documents d ON d.id=a.document_id';
   const assignedToViewer=`(EXISTS (
     SELECT 1 FROM job_swms_workers w WHERE w.assignment_id=a.id AND w.user_id=?
   ) OR ? = (SELECT json_extract(v.details,'$.supervisorId') FROM job_swms_versions v
     WHERE v.assignment_id=a.id ORDER BY v.version DESC LIMIT 1))`;
-  const assignment=(id,viewer)=>{
-    const row=viewer.role==='manager'
-      ?db.prepare(select+' WHERE a.id=?').get(id)
-      :db.prepare(select+' WHERE a.id=? AND '+assignedToViewer).get(id,viewer.id,viewer.id);
-    if(!row)throw Error('Assigned SWMS not found.');
+  const assignment=id=>{
+    const row=db.prepare(select+' WHERE a.id=?').get(id);
+    if(!row)throw Error('Project SWMS not found.');
     return row;
   };
   const latest=id=>db.prepare('SELECT version,details FROM job_swms_versions WHERE assignment_id=? ORDER BY version DESC LIMIT 1').get(id);
   const pendingWorkers=id=>db.prepare('SELECT u.id,u.name FROM job_swms_workers w JOIN users u ON u.id=w.user_id WHERE w.assignment_id=? ORDER BY u.name').all(id);
   const signatures=(id,version,viewer)=>db.prepare(`SELECT user_id,name,role,signed_at,
     CASE WHEN ? OR user_id=? THEN signature END AS signature FROM job_swms_signatures
-    WHERE assignment_id=? AND version=? ORDER BY signed_at,user_id`).all(viewer.role==='manager'?1:0,viewer.id,id,version);
+    WHERE assignment_id=? AND version=?
+    UNION ALL
+    SELECT NULL,name,role,signed_at,CASE WHEN ? THEN signature END
+    FROM job_swms_site_signatures WHERE assignment_id=? AND version=?
+    ORDER BY signed_at,user_id`).all(viewer.role==='manager'?1:0,viewer.id,id,version,viewer.role==='manager'?1:0,id,version);
   const supervisorSignOff=(id,version,includeImage=false)=>db.prepare(`SELECT user_id,name,signed_at,
     CASE WHEN ? THEN signature END AS signature FROM job_swms_supervisor_signatures
     WHERE assignment_id=? AND version=?`).get(includeImage?1:0,id,version);
@@ -125,16 +135,28 @@ export function registerJobSwms({app,db,auth,manager,fail,validFormPdf,createPro
   app.post('/api/job-swms/upload',auth,manager,route((req,res)=>{
     res.status(201).json(uploadForProject.immediate(req.body,req.user.id));
   }));
+  app.get('/api/crew-projects/:jobId/swms',auth,route((req,res)=>{
+    const rows=db.prepare(select+' WHERE a.job_id=? ORDER BY d.title COLLATE NOCASE').all(req.params.jobId);
+    res.json(rows.map(row=>{
+      const {status,version}=summary(row,req.user);
+      return {...row,status,version};
+    }));
+  }));
   app.get('/api/job-swms/:id',auth,route((req,res)=>{
-    const row=assignment(req.params.id,req.user);
+    const row=assignment(req.params.id);
     const record=summary(row,req.user);
+    const managerView=req.user.role==='manager';
+    const canFillDetails=Boolean(row.job_active)&&!complete(record.details);
     const versions=db.prepare('SELECT version,details,saved_at FROM job_swms_versions WHERE assignment_id=? ORDER BY version DESC').all(row.id)
+      .filter(item=>managerView||item.version===record.version||db.prepare(
+        'SELECT 1 FROM job_swms_signatures WHERE assignment_id=? AND version=? AND user_id=?'
+      ).get(row.id,item.version,req.user.id))
       .map(item=>({...item,details:JSON.parse(item.details),signed:signatures(row.id,item.version,req.user)}));
-    const supervisors=req.user.role==='manager'?db.prepare('SELECT name FROM users WHERE active=1 ORDER BY name COLLATE NOCASE').all():[];
-    res.json({...record,versions,supervisors});
+    const supervisors=managerView||canFillDetails?db.prepare('SELECT name FROM users WHERE active=1 ORDER BY name COLLATE NOCASE').all():[];
+    res.json({...record,versions,supervisors,canFillDetails});
   }));
   app.get('/api/job-swms/:id/master',auth,route((req,res)=>{
-    const row=assignment(req.params.id,req.user);
+    const row=assignment(req.params.id);
     const item=db.prepare('SELECT d.pdf FROM job_swms a JOIN swms_documents d ON d.id=a.document_id WHERE a.id=?').get(row.id);
     res.set({'Content-Disposition':'inline','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'"});
     res.type('application/pdf').send(Buffer.from(item.pdf,'base64'));
@@ -142,9 +164,12 @@ export function registerJobSwms({app,db,auth,manager,fail,validFormPdf,createPro
   app.get('/api/job-swms/:id/versions/:version/pdf',auth,async(req,res)=>{
     res.set('Cache-Control','no-store');
     try{
-      const row=assignment(req.params.id,req.user);
+      const row=assignment(req.params.id);
       const version=db.prepare('SELECT version,details FROM job_swms_versions WHERE assignment_id=? AND version=?').get(row.id,req.params.version);
       if(!version)return res.status(404).json({error:'SWMS version not found.'});
+      if(req.user.role!=='manager'&&version.version!==latest(row.id)?.version&&!db.prepare(
+        'SELECT 1 FROM job_swms_signatures WHERE assignment_id=? AND version=? AND user_id=?'
+      ).get(row.id,version.version,req.user.id))return res.status(403).json({error:'This version is unavailable.'});
       const source=db.prepare('SELECT pdf FROM swms_documents WHERE id=?').get(row.document_id);
       const viewer=req.user.role==='manager'?req.user:{...req.user,role:'manager'};
       const document=await completedSwmsPdf(Buffer.from(source.pdf,'base64'),row.job,version.version,
@@ -174,11 +199,16 @@ export function registerJobSwms({app,db,auth,manager,fail,validFormPdf,createPro
     else if(fields.supervisor&&fields.supervisor!==previous?.supervisor)throw Error('Select a site supervisor from the Crew Hub account list.');
     return fields;
   }
-  app.put('/api/job-swms/:id/details',auth,manager,route((req,res)=>{
-    const row=assignment(req.params.id,req.user);
+  app.put('/api/job-swms/:id/details',auth,route((req,res)=>{
+    const row=assignment(req.params.id);
     const {version,details}=req.body;
     if(!Number.isInteger(version))throw Error('Invalid SWMS version.');
-    const fields=cleanDetails(details,JSON.parse(latest(row.id)?.details||'{}'));
+    const previous=JSON.parse(latest(row.id)?.details||'{}');
+    const fields=cleanDetails(details,previous);
+    if(req.user.role!=='manager'){
+      if(!row.job_active||complete(previous))return res.status(403).json({error:'Only the office can revise this SWMS.'});
+      if(!complete(fields))throw Error('Complete the site, date and supervisor first.');
+    }
     save.immediate(row.id,version,fields,req.user.id);
     res.json({ok:true});
   }));
@@ -192,7 +222,7 @@ export function registerJobSwms({app,db,auth,manager,fail,validFormPdf,createPro
     }
   });
   app.post('/api/job-swms/:id/workers',auth,manager,route((req,res)=>{
-    const row=assignment(req.params.id,req.user);
+    const row=assignment(req.params.id);
     const userIds=req.body.userIds??[req.body.userId];
     if(!Array.isArray(userIds)||!userIds.length||userIds.some(id=>!Number.isSafeInteger(id)||id<1)){
       throw Error('Select at least one active worker.');
@@ -212,7 +242,9 @@ export function registerJobSwms({app,db,auth,manager,fail,validFormPdf,createPro
     if(user.role==='employee'||JSON.parse(current.details).supervisorId===user.id)db.prepare('INSERT OR IGNORE INTO job_swms_workers VALUES (?,?)').run(id,user.id);
   });
   app.post('/api/job-swms/:id/sign',auth,route((req,res)=>{
-    const row=assignment(req.params.id,req.user);
+    const row=assignment(req.params.id);
+    if(!row.job_active&&req.user.role!=='manager'&&!db.prepare(select+' WHERE a.id=? AND '+assignedToViewer)
+      .get(row.id,req.user.id,req.user.id))return res.status(403).json({error:'This project is archived.'});
     const {version,signature,reviewed,details}=req.body;
     const role=req.user.role==='employee'?'Worker':req.body.role;
     if(reviewed!==true||!Number.isInteger(version)||typeof role!=='string'||!role.trim()||role.length>100||
@@ -221,6 +253,30 @@ export function registerJobSwms({app,db,auth,manager,fail,validFormPdf,createPro
     }
     if(details!==undefined&&req.user.role!=='manager')return res.status(403).json({error:'Only the office can edit SWMS details.'});
     sign.immediate(row.id,version,role.trim(),signature,req.user,details===undefined?undefined:cleanDetails(details,JSON.parse(latest(row.id)?.details||'{}')));
+    res.json({ok:true});
+  }));
+  const signOnSite=db.transaction((id,actor,{version,submissionId,name,role,signature})=>{
+    const row=assignment(id);
+    const duplicate=db.prepare(`SELECT 1 FROM job_swms_site_signatures
+      WHERE assignment_id=? AND version=? AND submission_id=? AND recorded_by=?`).get(id,version,submissionId,actor);
+    if(duplicate)return;
+    if(!row.job_active)throw Error('This project is archived.');
+    const current=latest(id);
+    if(!current||current.version!==version)throw Error('The SWMS has changed. Reopen and review the current version.');
+    if(!complete(JSON.parse(current.details)))throw Error('Complete the site, date and supervisor first.');
+    db.prepare(`INSERT INTO job_swms_site_signatures
+      (assignment_id,version,submission_id,recorded_by,name,role,signature) VALUES (?,?,?,?,?,?,?)`)
+      .run(id,version,submissionId,actor,name.trim(),role.trim(),signature);
+  });
+  app.post('/api/job-swms/:id/site-sign',auth,route((req,res)=>{
+    const {version,submissionId,name,role,signature,reviewed}=req.body;
+    if(reviewed!==true||!Number.isSafeInteger(version)||typeof submissionId!=='string'||
+      !/^[0-9a-f-]{36}$/.test(submissionId)||typeof name!=='string'||!name.trim()||name.length>150||
+      typeof role!=='string'||!role.trim()||role.length>100||typeof signature!=='string'||
+      signature.length>1000000||!/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(signature)){
+      throw Error('Enter the signer’s name and role, confirm review and draw a signature.');
+    }
+    signOnSite.immediate(req.params.id,req.user.id,{version,submissionId,name,role,signature});
     res.json({ok:true});
   }));
   const signSupervisor=db.transaction((id,version,signature,user)=>{
@@ -235,7 +291,7 @@ export function registerJobSwms({app,db,auth,manager,fail,validFormPdf,createPro
       .run(id,version,user.id,user.name,signature);
   });
   app.post('/api/job-swms/:id/supervisor-sign',auth,route((req,res)=>{
-    const row=assignment(req.params.id,req.user);
+    const row=assignment(req.params.id);
     const {version,signature,reviewed}=req.body;
     if(reviewed!==true||!Number.isInteger(version)||typeof signature!=='string'||signature.length>1000000||
        !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(signature))throw Error('Confirm your review and draw your supervisor signature.');

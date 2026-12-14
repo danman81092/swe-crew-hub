@@ -695,7 +695,7 @@ async function openSwmsPdf(button,url,title){
   finally{button.disabled=false}
 }
 
-async function openJobSwms(id,jobId,fromNotifications=false,fromProject=false){
+async function openJobSwms(id,jobId,fromNotifications=false,fromProject=false,siteSign=false){
   $('#screen').innerHTML='<section class="card"><div id="job-swms-record">Loading SWMS…</div></section>';
   const panel=$('#job-swms-record');
   try{
@@ -707,10 +707,15 @@ async function openJobSwms(id,jobId,fromNotifications=false,fromProject=false){
     const supervisorPending=record.details.supervisorId===me.id&&!record.supervisorSigned;
     const signingAsSupervisor=own&&supervisorPending;
     const ready=Boolean(record.details.site&&record.details.date&&record.details.supervisor);
+    const canEditDetails=manager||(fromProject&&record.canFillDetails);
+    const canSignOnSite=fromProject&&Boolean(record.job_active)&&ready;
+    const submissionId=siteSign&&canSignOnSite?crypto.randomUUID():null;
     panel.innerHTML=`<button class="alt" onclick="${fromNotifications?"go('notifications')":manager?`jobSwmsPage(${jobId||"null"},${record.job_id},null,${fromProject})`:fromProject?`openCrewProject(${record.job_id})`:"go('swms')"}">← ${fromNotifications?'Notifications':!manager&&fromProject?'Project':'Saved SWMS'}</button>
       <h2>${esc(record.title)}</h2><p>${esc(record.job)} · ${esc(record.status)}${record.required?' · Required before work starts':''}</p>
       ${current?`<button type="button" class="alt" data-completed-swms="${current.version}">Download filled SWMS PDF</button>`:''}
-      ${manager?`<form id="job-swms-details"><h3>Site details</h3>
+      <button type="button" class="alt" id="job-swms-review">Download SWMS to review</button>
+      ${canEditDetails&&!ready?'<p>Complete and save the site details before signing.</p>':''}
+      ${canEditDetails?`<form id="job-swms-details"><h3>Site details</h3>
       ${['site','date','supervisor','contractor'].map(key=>`<label for="swms-detail-${key}">${jobSwmsLabels[key]}${key==='contractor'?' (if applicable)':''}</label>
         ${key==='supervisor'?`<input id="swms-detail-supervisor" name="supervisor" list="swms-supervisors" autocomplete="off">
           <datalist id="swms-supervisors">${record.supervisors.map(person=>`<option value="${esc(person.name)}"></option>`).join('')}</datalist>`:record.details[key]?.includes('\n')
@@ -740,7 +745,16 @@ async function openJobSwms(id,jobId,fromNotifications=false,fromProject=false){
         <legend>Send SWMS for signing</legend>
         ${users.filter(user=>user.active&&(user.role==='employee'||user.id===me.id)&&!record.workers.some(worker=>worker.id===user.id)).map(user=>`<label style="display:flex;align-items:center;gap:8px;min-height:44px;margin:0"><input type="checkbox" name="worker" value="${user.id}" style="width:auto;min-height:0"> ${esc(user.name)}</label>`).join('')||'<p>No more workers to add.</p>'}
         </fieldset><button type="submit" disabled>Send for signing</button></form>`:''}
-      ${ready&&(!manager||fromNotifications)&&(!own||signingAsSupervisor)?`<form id="job-swms-sign" ${signingAsSupervisor?'data-supervisor-sign':''}><h3>${signingAsSupervisor?'Supervisor signature':'General signature'}</h3>
+      ${canSignOnSite&&!siteSign?`<div class="actions"><button type="button" id="job-swms-site-action">Sign SWMS for someone on site</button></div>`:''}
+      ${submissionId?`<form id="job-swms-sign"><h3>Site sign-on</h3>
+        <p>Hand the device to the person signing so they can review and sign the SWMS themselves.</p>
+        <label for="site-signer-name">Full name</label><input id="site-signer-name" name="name" maxlength="150" required>
+        <label for="site-signer-role">Work role</label><input id="site-signer-role" name="role" maxlength="100" required>
+        <label><input name="reviewed" type="checkbox" required style="width:auto;min-height:0"> I have reviewed this version of the SWMS and its site controls.</label>
+        <canvas id="sig" class="signature" aria-label="Draw your signature"></canvas>
+        <button type="button" class="alt" onclick="clearSig()">Clear signature</button>
+        <button type="submit">Save signature</button></form>`:
+      ready&&(!manager||fromNotifications||canSignOnSite)&&(!own||signingAsSupervisor)?`<form id="job-swms-sign" ${signingAsSupervisor?'data-supervisor-sign':''}><h3>${signingAsSupervisor?'Supervisor signature':'Sign for yourself'}</h3>
         ${supervisorPending&&!own?'<p>Save your general signature first. You’ll then be prompted to sign as supervisor.</p>':''}
         ${signingAsSupervisor||!manager?'':'<label for="job-swms-role">Your work role</label><input id="job-swms-role" name="role" maxlength="100" required>'}
         <label><input name="reviewed" type="checkbox" required style="width:auto;min-height:0"> I have reviewed the SWMS, including this version’s site details and controls.</label>
@@ -784,18 +798,28 @@ async function openJobSwms(id,jobId,fromNotifications=false,fromProject=false){
       ensureSaved();
       return post('/job-swms/'+id+'/workers',{userIds:data.getAll('worker').map(Number)});
     },'SWMS sent to the selected workers’ Notifications');
+    const reviewButton=$('#job-swms-review');
+    reviewButton.onclick=()=>openSwmsPdf(reviewButton,`/api/job-swms/${id}/master`,record.title);
+    const siteAction=$('#job-swms-site-action');
+    if(siteAction)siteAction.onclick=()=>openJobSwms(id,jobId,fromNotifications,fromProject,true);
     const signForm=$('#job-swms-sign');
+    if(submissionId)signForm.scrollIntoView({block:'start'});
     if(signForm){signature='';setupSig();}
     saveForm(signForm,data=>{
       if(!signature)throw Error('Draw your signature before signing.');
       const payload={version:record.version,reviewed:data.get('reviewed')==='on',signature:$('#sig').toDataURL('image/png')};
+      if(submissionId){
+        ensureSaved();
+        return post('/job-swms/'+id+'/site-sign',{...payload,submissionId,name:data.get('name'),role:data.get('role')});
+      }
       if(signingAsSupervisor){
         ensureSaved();
         return post('/job-swms/'+id+'/supervisor-sign',payload);
       }
+      if(!manager)ensureSaved();
       return post('/job-swms/'+id+'/sign',{...payload,role:manager?data.get('role'):undefined,
         details:changed()?Object.fromEntries(new FormData(details)):undefined});
-    },signingAsSupervisor?'Supervisor signature saved':'General signature saved');
+    },submissionId?'Site signature saved':signingAsSupervisor?'Supervisor signature saved':'General signature saved');
     panel.querySelectorAll('[data-completed-swms]').forEach(button=>{
       const version=button.dataset.completedSwms;
       button.onclick=()=>openSwmsPdf(button,`/api/job-swms/${id}/versions/${version}/pdf`,`${record.title} - ${record.job} - v${version}`);
@@ -989,16 +1013,15 @@ async function openCrewProject(id){
   $('#screen').innerHTML='<section class="card"><button class="alt" onclick="crewProjectsPage()">← Projects</button><div id="crew-project-folder">Loading project…</div></section>';
   const panel=$('#crew-project-folder');
   try{
-    const [{job,prestarts,plans},assigned]=await Promise.all([
-      api('/crew-projects/'+id),api('/job-swms')
+    const [{job,prestarts,plans},swms]=await Promise.all([
+      api('/crew-projects/'+id),api('/crew-projects/'+id+'/swms')
     ]);
     if(!panel.isConnected)return;
-    const swms=assigned.filter(item=>item.job_id===id);
     panel.innerHTML=`<h2>${esc(job.name)}</h2>
       ${job.active ? '' : '<p class="muted">Archived</p>'}
       <h3>SWMS</h3>${swms.map(item=>`<div class="line"><b>${esc(item.title)}</b>
-        <p>${esc(item.status)}</p><button type="button" class="alt" onclick="openJobSwms(${item.id},${id},false,true)">Open SWMS record</button>
-        ${item.version?projectPdfActions('/api/job-swms/'+item.id+'/versions/'+item.version+'/pdf',item.title+' - '+job.name+' - v'+item.version):''}</div>`).join('')||'<p>No SWMS assigned to you for this project.</p>'}
+        <p>${esc(item.status)}</p><button type="button" class="alt" onclick="openJobSwms(${item.id},${id},false,true)">${job.active?'Sign SWMS':'Open SWMS'}</button>
+        ${item.version?projectPdfActions('/api/job-swms/'+item.id+'/versions/'+item.version+'/pdf',item.title+' - '+job.name+' - v'+item.version):''}</div>`).join('')||'<p>No SWMS added to this project.</p>'}
       <h3>Daily pre-starts</h3>${prestarts.map(check=>`<div class="line"><b>${esc(check.equipment||'Archived equipment')}</b>
         <p>${esc(dateLabel(checkDay(check)))} · ${esc(check.employee)}</p>
         ${projectPdfActions('/api/crew-projects/'+id+'/prestarts/'+check.id+'/pdf','Pre-start - '+check.id+' - '+(check.equipment||'Equipment'))}</div>`).join('')||'<p>No pre-starts recorded for this project.</p>'}
@@ -1766,8 +1789,8 @@ async function openProjectFolder(id) {
       const fields=new FormData(swmsForm);
       button.disabled=true;
       try {
-        await post('/job-swms/upload',{jobId:id,title:fields.get('title'),pdf:await readFormPdf(fields.get('pdf')),required:true});
-        swmsForm.reset();
+        const record=await post('/job-swms/upload',{jobId:id,title:fields.get('title'),pdf:await readFormPdf(fields.get('pdf')),required:true});
+        if(panel.isConnected)await openJobSwms(record.id,id,false,true);
         notify('SWMS added to this project');
       } catch(error) {
         notify(error.message,true);
