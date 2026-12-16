@@ -104,6 +104,9 @@ button:focus-visible{outline:2px solid #3faeff;outline-offset:2px}
 .maintenance-machine,.maintenance-task{display:flex;align-items:center;gap:12px;text-align:left}
 .maintenance-machine{width:100%;justify-content:space-between;margin:8px 0}
 .maintenance-machine small,.maintenance-task small{display:block;margin-top:4px}
+.maintenance-add-actions{display:flex;flex-wrap:wrap;gap:8px}
+.maintenance-add-actions button{width:auto;flex:1 1 120px;margin:0}
+.maintenance-repair-photo{display:block;width:150px;max-width:100%;max-height:120px;object-fit:contain;margin:8px 0;border-radius:6px}
 .maintenance-machine .pill{flex-shrink:0;margin-left:auto}
 .maintenance-thumbnail{width:56px;height:48px;object-fit:cover;border-radius:6px;flex-shrink:0}
 .maintenance-equipment-photo{display:block;width:min(100%,420px);max-height:300px;object-fit:contain;margin:12px 0}
@@ -917,7 +920,7 @@ async function editSafety(kind,id,cid){let x=(kind==='client'?safetyReg.clients:
 
 function setupNav(){let manager=me.role==='manager';$('#nav').innerHTML=(manager?[['home','⌂','Home'],['people','♟','Employees'],['approvals','✓','Approvals'],['jobs','▤','Projects'],['settings','⚙','Settings'],['notifications','♧','Notifications']]:[['home','⌂','Home'],['timesheet','◷','Timesheet'],['docket','<svg class="excavator-icon" viewBox="0 0 64 48" width="38" height="32" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 36h30M12 31h20l4 5H8zM14 29V18h13l6 11zM18 18v-6h9l4 6M34 17l8-12 9 3 5 18M56 26l-4 9-8-3 2-6M34 17l-5 7"/><rect x="7" y="37" width="32" height="7" rx="3"/><circle cx="14" cy="40.5" r="1"/><circle cx="32" cy="40.5" r="1"/></svg>','Job Dockets'],['history','◴','History'],['licences','▣','Licences'],['notifications','♧','Notifications']]).map(([id,icon,label])=>'<button id="n-'+id+'" onclick="go(\''+id+'\')"><b>'+icon+'</b>'+label+'</button>').join('')}
 
-async function maintenancePage(machineId, draft = '') {
+async function maintenancePage(machineId, draft = {}) {
   $('#screen').innerHTML = '<section class="card" id="maintenance-panel" aria-live="polite">Loading maintenance…</section>';
   const panel = $('#maintenance-panel');
   try {
@@ -943,6 +946,11 @@ async function maintenancePage(machineId, draft = '') {
     const completed = tasks.filter(task => task.completed_at);
     const taskDate = value => new Date(value.replace(' ', 'T') + 'Z')
       .toLocaleDateString('en-AU', {timeZone: 'Australia/Melbourne', day: '2-digit', month: '2-digit', year: 'numeric'});
+    const repairPhoto = task => {
+      if (!task.has_photo) return '';
+      const url = '/api/equipment-maintenance/' + machine.id + '/' + task.id + '/photo';
+      return `<a href="${url}" target="_blank" rel="noopener"><img class="maintenance-repair-photo" loading="lazy" src="${url}" alt="Open repair photo"></a>`;
+    };
     panel.innerHTML = `<button type="button" class="alt" onclick="go('maintenance')">← Equipment Maintenance</button>
       <h2>${esc(machine.name)}</h2>
       <p>${esc(machine.category)}</p>
@@ -963,32 +971,80 @@ async function maintenancePage(machineId, draft = '') {
       <form id="maintenance-add">
         <label for="maintenance-description">What needs fixing?</label>
         <input id="maintenance-description" name="description" maxlength="500" required>
-        <button type="submit">Add item</button>
+        <div class="maintenance-add-actions">
+          <button type="submit">Add item</button>
+          <button type="button" class="alt" id="maintenance-attach">Attach photo</button>
+          <input type="file" name="repair_photo" accept="image/*" hidden>
+        </div>
+        <div id="maintenance-photo-preview" hidden>
+          <img class="maintenance-repair-photo" alt="Photo attached to this repair">
+          <button type="button" class="alt" id="maintenance-remove-photo">Remove photo</button>
+        </div>
       </form>
       <h3>To fix (${open.length})</h3>
-      ${open.map(task => `<label class="line maintenance-task">
-        <input type="checkbox" data-task="${task.id}">
-        <span><strong>${esc(task.description)}</strong>
-          <small>Reported by ${esc(task.reporter)} · ${taskDate(task.reported_at)}</small>
-        </span>
-      </label>`).join('') || '<p>No open repair items.</p>'}
+      ${open.map(task => `<div class="line">
+        <label class="maintenance-task">
+          <input type="checkbox" data-task="${task.id}">
+          <span><strong>${esc(task.description)}</strong>
+            <small>Reported by ${esc(task.reporter)} · ${taskDate(task.reported_at)}</small>
+          </span>
+        </label>
+        ${repairPhoto(task)}
+      </div>`).join('') || '<p>No open repair items.</p>'}
       ${completed.length ? `<details><summary>Completed (${completed.length})</summary>
         ${completed.map(task => `<div class="line maintenance-task">
           <span><strong>${esc(task.description)}</strong>
             <small>Completed by ${esc(task.completer)} · ${taskDate(task.completed_at)}</small>
+            ${repairPhoto(task)}
           </span>
         </div>`).join('')}</details>` : ''}`;
     const form = $('#maintenance-add');
-    form.elements.description.value = draft;
+    form.elements.description.value = draft.description || '';
     let saving = false;
-    let submission;
+    let photoLoading = false;
+    let photo = draft.photo;
+    let submission = draft.submission;
+    const repairDraft = () => ({description: form.elements.description.value, photo, submission});
+    const add = form.querySelector('[type=submit]');
+    const attach = $('#maintenance-attach');
+    const remove = $('#maintenance-remove-photo');
+    const picker = form.elements.repair_photo;
+    const preview = $('#maintenance-photo-preview');
+    function showPhoto() {
+      preview.hidden = !photo;
+      if (photo) preview.querySelector('img').src = photo;
+      else preview.querySelector('img').removeAttribute('src');
+      attach.textContent = photo ? 'Replace photo' : 'Attach photo';
+    }
+    showPhoto();
+    attach.onclick = () => { if (!saving && !photoLoading) picker.click(); };
+    remove.onclick = () => {
+      if (saving || photoLoading) return;
+      photo = undefined;
+      showPhoto();
+    };
+    picker.onchange = async () => {
+      const file = picker.files[0];
+      if (!file || saving || photoLoading) return;
+      photoLoading = true;
+      add.disabled = attach.disabled = remove.disabled = true;
+      try {
+        photo = await prestartPhoto(file);
+        showPhoto();
+      } catch (error) { notify(error.message, true); }
+      finally {
+        picker.value = '';
+        photoLoading = false;
+        add.disabled = attach.disabled = remove.disabled = false;
+      }
+    };
     const editForm = $('#maintenance-edit-machine');
     if (editForm) {
       editForm.elements.name.value = machine.name;
       editForm.elements.category.value = machine.category;
       editForm.onsubmit = async event => {
         event.preventDefault();
-        if (saving) return;
+        if (saving || photoLoading) return;
         const button = editForm.querySelector('button');
         saving = true;
         button.disabled = true;
@@ -999,7 +1055,7 @@ async function maintenancePage(machineId, draft = '') {
           else if (editForm.elements.remove_photo?.checked) data.photo = null;
           await api('/equipment/' + machineId, {method: 'PUT', body: JSON.stringify(data)});
           notify('Equipment details saved');
-          if (panel.isConnected) await maintenancePage(machineId, form.elements.description.value);
+          if (panel.isConnected) await maintenancePage(machineId, repairDraft());
         } catch (error) { notify(error.message, true); }
         finally { saving = false; button.disabled = false; }
       };
@@ -1009,32 +1065,33 @@ async function maintenancePage(machineId, draft = '') {
       const input = form.elements.description;
       const description = input.value.trim();
       if (!description) return notify('Enter what needs fixing.', true);
-      const button = form.querySelector('button');
-      if (saving) return;
-      if (submission?.description !== description) submission = {description, token: crypto.randomUUID()};
+      if (saving || photoLoading) return;
+      if (submission?.description !== description || submission?.photo !== photo) {
+        submission = {description, photo, token: crypto.randomUUID()};
+      }
       saving = true;
-      button.disabled = true;
+      add.disabled = attach.disabled = remove.disabled = true;
       input.readOnly = true;
       try {
         await api('/equipment-maintenance/' + machineId, {
           method: 'POST',
           headers: {'Content-Type': 'application/json', 'X-Offline-Token': submission.token},
-          body: JSON.stringify({description})
+          body: JSON.stringify({description, photo})
         });
         notify('Repair item added');
         if (panel.isConnected) await maintenancePage(machineId);
       } catch (error) { notify(error.message, true); }
-      finally { saving = false; button.disabled = false; input.readOnly = false; }
+      finally { saving = false; add.disabled = attach.disabled = remove.disabled = false; input.readOnly = false; }
     };
     panel.querySelectorAll('[data-task]').forEach(checkbox => {
       checkbox.onchange = async () => {
-        if (saving) { checkbox.checked = false; return; }
+        if (saving || photoLoading) { checkbox.checked = false; return; }
         saving = true;
         checkbox.disabled = true;
         try {
           await api('/equipment-maintenance/' + machineId + '/' + checkbox.dataset.task + '/complete', {method: 'PUT'});
           notify('Repair item completed');
-          if (panel.isConnected) await maintenancePage(machineId, form.elements.description.value);
+          if (panel.isConnected) await maintenancePage(machineId, repairDraft());
         } catch (error) {
           checkbox.checked = false;
           notify(error.message, true);
