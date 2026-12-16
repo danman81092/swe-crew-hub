@@ -85,6 +85,10 @@ function targets(b){let date=b.next_date||null;if(date&&(!/^\d{4}-\d{2}-\d{2}$/.
 app.get('/api/equipment',auth,(req,res)=>res.json(db.prepare('SELECT * FROM equipment ORDER BY name').all().map(e=>({...e,checklist:JSON.parse(e.checklist)}))));
 
 db.exec(`
+  CREATE TABLE IF NOT EXISTS equipment_photos (
+    equipment_id INTEGER PRIMARY KEY REFERENCES equipment(id) ON DELETE CASCADE,
+    photo TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS equipment_maintenance (
     id INTEGER PRIMARY KEY,
     equipment_id INTEGER NOT NULL REFERENCES equipment(id),
@@ -98,10 +102,30 @@ db.exec(`
     ON equipment_maintenance(equipment_id, completed_at);
 `);
 
+function validEquipmentPhoto(photo) {
+  return typeof photo === 'string' && photo.length <= 400000 &&
+    /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(photo);
+}
+
+function saveEquipmentPhoto(id, photo) {
+  db.prepare(`
+    INSERT INTO equipment_photos (equipment_id, photo) VALUES (?, ?)
+    ON CONFLICT(equipment_id) DO UPDATE SET photo = excluded.photo
+  `).run(id, photo);
+}
+
+app.get('/api/equipment/:id/photo', auth, (req, res) => {
+  const row = db.prepare('SELECT photo FROM equipment_photos WHERE equipment_id = ?').get(req.params.id);
+  res.set('Cache-Control', 'no-store');
+  if (!row) return res.sendStatus(404);
+  res.type('image/jpeg').send(Buffer.from(row.photo.slice('data:image/jpeg;base64,'.length), 'base64'));
+});
+
 app.get('/api/equipment-maintenance', auth, (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json(db.prepare(`
-    SELECT e.id, e.name, e.category, COUNT(t.id) AS open_count
+    SELECT e.id, e.name, e.category, COUNT(t.id) AS open_count,
+           EXISTS(SELECT 1 FROM equipment_photos p WHERE p.equipment_id = e.id) AS has_photo
     FROM equipment e
     LEFT JOIN equipment_maintenance t ON t.equipment_id = e.id AND t.completed_at IS NULL
     GROUP BY e.id ORDER BY e.name COLLATE NOCASE
@@ -110,7 +134,11 @@ app.get('/api/equipment-maintenance', auth, (req, res) => {
 
 app.get('/api/equipment-maintenance/:machineId', auth, (req, res) => {
   res.set('Cache-Control', 'no-store');
-  const machine = db.prepare('SELECT id, name, category FROM equipment WHERE id = ?').get(req.params.machineId);
+  const machine = db.prepare(`
+    SELECT e.id, e.name, e.category,
+           EXISTS(SELECT 1 FROM equipment_photos p WHERE p.equipment_id = e.id) AS has_photo
+    FROM equipment e WHERE e.id = ?
+  `).get(req.params.machineId);
   if (!machine) return res.status(404).json({error: 'Equipment not found'});
   const tasks = db.prepare(`
     SELECT t.id, t.description, t.reported_at, reporter.name AS reporter,
@@ -151,7 +179,7 @@ app.put('/api/equipment-maintenance/:machineId/:taskId/complete', auth, (req, re
 const extraPrestartChecks=['Pins & bushes','Cab and unit clean and tidy'];
 function ensurePrestartChecks(items){return [...items,...extraPrestartChecks.filter(x=>!items.some(y=>String(y).trim().toLowerCase()===x.toLowerCase()))]}
 db.transaction(()=>{for(const e of db.prepare('SELECT id,checklist FROM equipment').all()){let old=JSON.parse(e.checklist),next=ensurePrestartChecks(old);if(next.length!==old.length)db.prepare('UPDATE equipment SET checklist=? WHERE id=?').run(JSON.stringify(next),e.id)}})();
-app.post('/api/equipment',auth,manager,(req,res)=>{try{let {name,category,checklist}=req.body;let nums=[0,0,optionalMeter(req.body.current_hours)||0];if(!name?.trim()||!category?.trim()||!Array.isArray(checklist)||!checklist.length||checklist.length>60||checklist.some(x=>typeof x!=='string'||!x.trim())||nums.some(x=>!Number.isFinite(x)||x<0)||nums[2]<nums[1])throw Error('Enter valid equipment, checklist and service hours');let x=db.prepare('INSERT INTO equipment(name,category,checklist,service_interval,last_service,current_hours,next_hours,next_kms,next_date,current_kms) VALUES (?,?,?,?,?,?,?,?,?,?)').run(name.trim(),category.trim(),JSON.stringify(ensurePrestartChecks(checklist)),...nums,...targets(req.body),optionalMeter(req.body.current_kms));res.json({id:x.lastInsertRowid})}catch(e){fail(res,e)}});
+app.post('/api/equipment',auth,manager,(req,res)=>{try{let {name,category,checklist}=req.body;let nums=[0,0,optionalMeter(req.body.current_hours)||0];if(!name?.trim()||!category?.trim()||!Array.isArray(checklist)||!checklist.length||checklist.length>60||checklist.some(x=>typeof x!=='string'||!x.trim())||nums.some(x=>!Number.isFinite(x)||x<0)||nums[2]<nums[1])throw Error('Enter valid equipment, checklist and service hours');const {photo}=req.body;if(photo!==undefined&&!validEquipmentPhoto(photo))throw Error('Choose a valid equipment photo');const id=db.transaction(()=>{let x=db.prepare('INSERT INTO equipment(name,category,checklist,service_interval,last_service,current_hours,next_hours,next_kms,next_date,current_kms) VALUES (?,?,?,?,?,?,?,?,?,?)').run(name.trim(),category.trim(),JSON.stringify(ensurePrestartChecks(checklist)),...nums,...targets(req.body),optionalMeter(req.body.current_kms));if(photo)saveEquipmentPhoto(x.lastInsertRowid,photo);return x.lastInsertRowid})();res.json({id})}catch(e){fail(res,e)}});
 app.put('/api/equipment/:id', auth, manager, (req, res) => {
   const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
   const category = typeof req.body?.category === 'string' ? req.body.category.trim() : '';
@@ -163,7 +191,15 @@ app.put('/api/equipment/:id', auth, manager, (req, res) => {
   const duplicate = db.prepare('SELECT id FROM equipment WHERE name = ? COLLATE NOCASE AND id <> ?')
     .get(name, machine.id);
   if (duplicate) return res.status(409).json({error: 'Equipment with that name already exists'});
-  db.prepare('UPDATE equipment SET name = ?, category = ? WHERE id = ?').run(name, category, machine.id);
+  const {photo} = req.body;
+  if (photo !== undefined && photo !== null && !validEquipmentPhoto(photo)) {
+    return res.status(400).json({error: 'Choose a valid equipment photo'});
+  }
+  db.transaction(() => {
+    db.prepare('UPDATE equipment SET name = ?, category = ? WHERE id = ?').run(name, category, machine.id);
+    if (photo === null) db.prepare('DELETE FROM equipment_photos WHERE equipment_id = ?').run(machine.id);
+    if (photo) saveEquipmentPhoto(machine.id, photo);
+  })();
   res.json({ok: true});
 });
 app.put('/api/equipment/:id/targets',auth,manager,(req,res)=>{try{let x=db.prepare('UPDATE equipment SET next_hours=?,next_kms=?,next_date=? WHERE id=?').run(...targets(req.body),+req.params.id);if(!x.changes)throw Error('Equipment not found');res.json({ok:true})}catch(e){fail(res,e)}});

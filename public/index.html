@@ -104,7 +104,9 @@ button:focus-visible{outline:2px solid #3faeff;outline-offset:2px}
 .maintenance-machine,.maintenance-task{display:flex;align-items:center;gap:12px;text-align:left}
 .maintenance-machine{width:100%;justify-content:space-between;margin:8px 0}
 .maintenance-machine small,.maintenance-task small{display:block;margin-top:4px}
-.maintenance-machine .pill{flex-shrink:0}
+.maintenance-machine .pill{flex-shrink:0;margin-left:auto}
+.maintenance-thumbnail{width:56px;height:48px;object-fit:cover;border-radius:6px;flex-shrink:0}
+.maintenance-equipment-photo{display:block;width:min(100%,420px);max-height:300px;object-fit:contain;margin:12px 0}
 .maintenance-task{min-height:48px;overflow-wrap:anywhere}
 .maintenance-task input[type=checkbox]{width:24px;height:24px;min-height:0;flex:0 0 24px;margin:0}
 #maintenance-panel summary{cursor:pointer;padding:12px 0}
@@ -160,7 +162,7 @@ async function plantPage(){try{plantList=await api('/equipment');plantChecks=awa
 async function deleteFleetItem(id){let c=fleetCatalog.find(x=>x.id===id);if(!c||!confirm('Delete '+c.name+' from the docket equipment list? Existing saved dockets will not be deleted.'))return;try{await api('/catalog/'+id,{method:'DELETE'});await refresh();await plantPage()}catch(e){notify(e.message,true)}}
 function editFleetItem(id){let c=fleetCatalog.find(x=>x.id===id);if(!c)return;$('#screen').innerHTML='<section class="card"><h2>Edit docket equipment</h2><form id="fleetedit"><label>Name</label><input name="name" required><label>Unit</label><input name="unit"><button>Save</button><button type="button" class="alt" onclick="plantPage()">Cancel</button></form></section>';let f=$('#fleetedit');f.elements.name.value=c.name;f.elements.unit.value=c.unit||'';f.onsubmit=async ev=>{ev.preventDefault();try{await api('/catalog/'+id,{method:'PUT',body:JSON.stringify({...Object.fromEntries(new FormData(f)),active:!!c.active})});await refresh();await plantPage()}catch(e){notify(e.message,true)}}}
 async function enableDocketMachine(id){let e=plantList.find(x=>x.id===id);if(!e)return;try{let c=fleetCatalog.find(x=>x.name===e.name);if(c){await api('/catalog/'+c.id,{method:'PUT',body:JSON.stringify({name:c.name,unit:c.unit,active:true})})}else await post('/catalog',{kind:'machine',name:e.name,unit:'hours'});await refresh();await plantPage()}catch(err){notify(err.message,true)}}
-function addPlant(fromMaintenance=false){if(me.role!=='manager')return; $('#screen').innerHTML='<section class="card"><h2>Add equipment</h2><form id="plantform"><label>Machine name</label><input name="name" required><label>Type</label><input name="category" required placeholder="Grader, excavator, truck…"><label>Current meter hours (optional)</label><input type="number" step="0.1" min="0" name="current_hours"><label>Current kilometres (optional)</label><input type="number" min="0" name="current_kms"><label>Next service hours</label><input type="number" min="0" step="0.1" name="next_hours"><label>Next service kilometres</label><input type="number" min="0" step="1" name="next_kms"><label>Next service date</label><input type="date" name="next_date"><label>Machine-specific checklist (one item per line; review against manufacturer instructions)</label><textarea name="checklist" required rows="10">Engine oil\nCoolant\nHydraulic fluid\nLeaks or damage\nTyres or tracks\nLights and beacons\nSafety equipment\nBrakes and steering\nPins &amp; bushes\nCab and unit clean and tidy</textarea><button>Save equipment</button><button type="button" class="alt" id="cancel-plant">Cancel</button></form></section>';
+function addPlant(fromMaintenance=false){if(me.role!=='manager')return; $('#screen').innerHTML='<section class="card"><h2>Add equipment</h2><form id="plantform"><label>Machine name</label><input name="name" required><label>Type</label><input name="category" required placeholder="Grader, excavator, truck…"><label>Current meter hours (optional)</label><input type="number" step="0.1" min="0" name="current_hours"><label>Current kilometres (optional)</label><input type="number" min="0" name="current_kms"><label>Next service hours</label><input type="number" min="0" step="0.1" name="next_hours"><label>Next service kilometres</label><input type="number" min="0" step="1" name="next_kms"><label>Next service date</label><input type="date" name="next_date"><label>Machine-specific checklist (one item per line; review against manufacturer instructions)</label><textarea name="checklist" required rows="10">Engine oil\nCoolant\nHydraulic fluid\nLeaks or damage\nTyres or tracks\nLights and beacons\nSafety equipment\nBrakes and steering\nPins &amp; bushes\nCab and unit clean and tidy</textarea><label>Equipment photo (optional)<input type="file" name="photo" accept="image/*"></label><button>Save equipment</button><button type="button" class="alt" id="cancel-plant">Cancel</button></form></section>';
   $('#cancel-plant').onclick=()=>fromMaintenance?go('maintenance'):plantPage();
   $('#plantform').onsubmit=async event=>{
     event.preventDefault();
@@ -170,6 +172,9 @@ function addPlant(fromMaintenance=false){if(me.role!=='manager')return; $('#scre
     button.disabled=true;
     try{
       const data=Object.fromEntries(new FormData(form));
+      delete data.photo;
+      const photo=form.elements.photo.files[0];
+      if(photo)data.photo=await prestartPhoto(photo);
       data.checklist=data.checklist.split('\n').map(item=>item.trim()).filter(Boolean);
       const {id}=await post('/equipment',data);
       notify('Equipment added');
@@ -922,6 +927,7 @@ async function maintenancePage(machineId, draft = '') {
       panel.innerHTML = `<h2>Equipment Maintenance</h2>
         ${me.role === 'manager' ? '<button type="button" onclick="addPlant(true)">Add equipment</button>' : ''}
         ${fleet.map(machine => `<button type="button" class="alt maintenance-machine" data-machine="${machine.id}">
+          ${machine.has_photo ? `<img class="maintenance-thumbnail" loading="lazy" src="/api/equipment/${machine.id}/photo" alt="">` : ''}
           <span><strong>${esc(machine.name)}</strong><small>${esc(machine.category)}</small></span>
           <span class="pill">${machine.open_count} open</span>
         </button>`).join('') || '<p>No machines in the equipment register yet.</p>'}`;
@@ -940,6 +946,7 @@ async function maintenancePage(machineId, draft = '') {
     panel.innerHTML = `<button type="button" class="alt" onclick="go('maintenance')">← Equipment Maintenance</button>
       <h2>${esc(machine.name)}</h2>
       <p>${esc(machine.category)}</p>
+      ${machine.has_photo ? `<img class="maintenance-equipment-photo" src="/api/equipment/${machine.id}/photo" alt="${esc(machine.name)}">` : ''}
       ${me.role === 'manager' ? `<details>
         <summary>Edit equipment details</summary>
         <form id="maintenance-edit-machine">
@@ -947,6 +954,9 @@ async function maintenancePage(machineId, draft = '') {
           <input id="maintenance-machine-name" name="name" maxlength="200" required>
           <label for="maintenance-machine-category">Type</label>
           <input id="maintenance-machine-category" name="category" maxlength="100" required>
+          <label for="maintenance-machine-photo">${machine.has_photo ? 'Replace equipment photo' : 'Add equipment photo (optional)'}</label>
+          <input id="maintenance-machine-photo" name="photo" type="file" accept="image/*">
+          ${machine.has_photo ? '<label class="maintenance-task"><input type="checkbox" name="remove_photo"> Remove current photo</label>' : ''}
           <button type="submit">Save equipment details</button>
         </form>
       </details>` : ''}
@@ -983,10 +993,11 @@ async function maintenancePage(machineId, draft = '') {
         saving = true;
         button.disabled = true;
         try {
-          await api('/equipment/' + machineId, {
-            method: 'PUT',
-            body: JSON.stringify(Object.fromEntries(new FormData(editForm)))
-          });
+          const data = {name: editForm.elements.name.value, category: editForm.elements.category.value};
+          const photo = editForm.elements.photo.files[0];
+          if (photo) data.photo = await prestartPhoto(photo);
+          else if (editForm.elements.remove_photo?.checked) data.photo = null;
+          await api('/equipment/' + machineId, {method: 'PUT', body: JSON.stringify(data)});
           notify('Equipment details saved');
           if (panel.isConnected) await maintenancePage(machineId, form.elements.description.value);
         } catch (error) { notify(error.message, true); }
