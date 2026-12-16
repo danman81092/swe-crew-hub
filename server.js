@@ -110,7 +110,7 @@ app.get('/api/equipment-maintenance', auth, (req, res) => {
 
 app.get('/api/equipment-maintenance/:machineId', auth, (req, res) => {
   res.set('Cache-Control', 'no-store');
-  const machine = db.prepare('SELECT id, name FROM equipment WHERE id = ?').get(req.params.machineId);
+  const machine = db.prepare('SELECT id, name, category FROM equipment WHERE id = ?').get(req.params.machineId);
   if (!machine) return res.status(404).json({error: 'Equipment not found'});
   const tasks = db.prepare(`
     SELECT t.id, t.description, t.reported_at, reporter.name AS reporter,
@@ -152,6 +152,20 @@ const extraPrestartChecks=['Pins & bushes','Cab and unit clean and tidy'];
 function ensurePrestartChecks(items){return [...items,...extraPrestartChecks.filter(x=>!items.some(y=>String(y).trim().toLowerCase()===x.toLowerCase()))]}
 db.transaction(()=>{for(const e of db.prepare('SELECT id,checklist FROM equipment').all()){let old=JSON.parse(e.checklist),next=ensurePrestartChecks(old);if(next.length!==old.length)db.prepare('UPDATE equipment SET checklist=? WHERE id=?').run(JSON.stringify(next),e.id)}})();
 app.post('/api/equipment',auth,manager,(req,res)=>{try{let {name,category,checklist}=req.body;let nums=[0,0,optionalMeter(req.body.current_hours)||0];if(!name?.trim()||!category?.trim()||!Array.isArray(checklist)||!checklist.length||checklist.length>60||checklist.some(x=>typeof x!=='string'||!x.trim())||nums.some(x=>!Number.isFinite(x)||x<0)||nums[2]<nums[1])throw Error('Enter valid equipment, checklist and service hours');let x=db.prepare('INSERT INTO equipment(name,category,checklist,service_interval,last_service,current_hours,next_hours,next_kms,next_date,current_kms) VALUES (?,?,?,?,?,?,?,?,?,?)').run(name.trim(),category.trim(),JSON.stringify(ensurePrestartChecks(checklist)),...nums,...targets(req.body),optionalMeter(req.body.current_kms));res.json({id:x.lastInsertRowid})}catch(e){fail(res,e)}});
+app.put('/api/equipment/:id', auth, manager, (req, res) => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  const category = typeof req.body?.category === 'string' ? req.body.category.trim() : '';
+  if (!name || !category || name.length > 200 || category.length > 100) {
+    return res.status(400).json({error: 'Enter a machine name and type'});
+  }
+  const machine = db.prepare('SELECT id FROM equipment WHERE id = ?').get(req.params.id);
+  if (!machine) return res.status(404).json({error: 'Equipment not found'});
+  const duplicate = db.prepare('SELECT id FROM equipment WHERE name = ? COLLATE NOCASE AND id <> ?')
+    .get(name, machine.id);
+  if (duplicate) return res.status(409).json({error: 'Equipment with that name already exists'});
+  db.prepare('UPDATE equipment SET name = ?, category = ? WHERE id = ?').run(name, category, machine.id);
+  res.json({ok: true});
+});
 app.put('/api/equipment/:id/targets',auth,manager,(req,res)=>{try{let x=db.prepare('UPDATE equipment SET next_hours=?,next_kms=?,next_date=? WHERE id=?').run(...targets(req.body),+req.params.id);if(!x.changes)throw Error('Equipment not found');res.json({ok:true})}catch(e){fail(res,e)}});
 app.get('/api/prestarts',auth,(req,res)=>{let rows=req.user.role==='manager'?db.prepare('SELECT p.*,u.name employee,e.name equipment FROM prestarts p JOIN users u ON u.id=p.user_id JOIN equipment e ON e.id=p.equipment_id ORDER BY p.id DESC').all():db.prepare('SELECT p.*,u.name employee,e.name equipment FROM prestarts p JOIN users u ON u.id=p.user_id JOIN equipment e ON e.id=p.equipment_id WHERE p.user_id=? ORDER BY p.id DESC').all(req.user.id);res.json(rows.map(p=>({...p,checks:JSON.parse(p.checks)})))});
 app.post('/api/prestarts',auth,offlineOnce,(req,res)=>{try{let {project_id,equipment_id,hours,checks,notes,confirmed}=req.body,e=db.prepare('SELECT * FROM equipment WHERE id=?').get(equipment_id);let {photo,signature}=req.body;if(!safetyProject(project_id))throw Error('Select client and project');if(typeof photo!=='string'||photo.length>400000||!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(photo))throw Error('Equipment photo required');if(typeof signature!=='string'||signature.length>2000000||!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(signature))throw Error('Employee signature required');let kms=optionalMeter(req.body.kms);hours=optionalMeter(hours)??e?.current_hours;if(!e||!Number.isFinite(hours)||hours<e.current_hours||(kms!==null&&kms<(e.current_kms??0))||confirmed!==true)throw Error('Check meter reading and confirm inspection');let list=JSON.parse(e.checklist);if(!Array.isArray(checks)||checks.length!==list.length||checks.some((c,i)=>c.item!==list[i]||!['pass','fail','na'].includes(c.result)))throw Error('Complete every inspection item');if(checks.some(c=>c.result==='fail')&&!String(notes||'').trim())throw Error('Describe reported defects');db.transaction(()=>{db.prepare('INSERT INTO prestarts(equipment_id,user_id,hours,checks,notes,kms,photo,signature,project_id) VALUES (?,?,?,?,?,?,?,?,?)').run(e.id,req.user.id,hours,JSON.stringify(checks),String(notes||''),kms,photo,signature,project_id);db.prepare('UPDATE equipment SET current_hours=?,current_kms=coalesce(?,current_kms) WHERE id=?').run(hours,kms,e.id)})();res.json({ok:true})}catch(e){fail(res,e)}});
