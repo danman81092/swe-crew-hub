@@ -1382,13 +1382,13 @@ function timesheetDayView(day,week,index){
     <div style="white-space:pre-wrap">${esc(day.description)}</div>
   </div>`;
 }
-function docketQuantityTable(title,items){
+function docketQuantityTable(title,items,editItem){
   const totals=new Map();
   for(const item of items)totals.set(item.unit,(totals.get(item.unit)||0)+item.qty);
   const format=qty=>qty.toLocaleString('en-AU',{maximumFractionDigits:4});
   return `<h4>${esc(title)}</h4>`+(items.length?`<div class="tablewrap"><table style="width:100%;text-align:left">
     <thead><tr><th scope="col">Item</th><th scope="col">Quantity</th></tr></thead>
-    <tbody>${items.map(item=>`<tr><td>${esc(item.name)}</td><td>${format(item.qty)} ${esc(item.unit)}</td></tr>`).join('')}</tbody>
+    <tbody>${items.map(item=>`<tr><td>${editItem&&item.kind==='machine'?editItem(item):esc(item.name)}</td><td>${format(item.qty)} ${esc(item.unit)}</td></tr>`).join('')}</tbody>
     <tfoot>${[...totals].map(([unit,qty])=>`<tr><th scope="row">Total</th><td><strong>${format(qty)} ${esc(unit)}</strong></td></tr>`).join('')}</tfoot>
   </table></div>`:'<p>None recorded.</p>');
 }
@@ -1416,31 +1416,40 @@ function docketQuantityLines(record){
   return lines;
 }
 
-function dailyQuantityTables(lines){
+function dailyQuantityTables(lines,editItem){
   const days=new Map();
   for(const line of lines){
     if(!days.has(line.day))days.set(line.day,[]);
     days.get(line.day).push(line);
   }
   return [...days].sort(([a],[b])=>b.localeCompare(a)).map(([day,items])=>
-    docketQuantityTable(dateLabel(day)||'Date unavailable',jobQuantitySummary(items,false))).join('')||'<p>No daily quantities recorded.</p>';
+    docketQuantityTable(dateLabel(day)||'Date unavailable',jobQuantitySummary(items,false),editItem&&((item)=>editItem(item,day)))).join('')||'<p>No daily quantities recorded.</p>';
 }
 
-function projectQuantityTables(lines){
+function projectQuantityTables(lines,editItem){
   const totals=jobQuantitySummary(lines,false);
-  return docketQuantityTable('Machine hours and labour',totals.filter(item=>item.kind==='machine'))+
+  return docketQuantityTable('Machine hours and labour',totals.filter(item=>item.kind==='machine'),editItem)+
     docketQuantityTable('Crushed rock and other materials',totals.filter(item=>item.kind==='material'));
 }
 
 function docketRecordView(record,crewView=false){
   const d=record.data;
   const lines=docketQuantityLines(record);
+  const canCorrect=!crewView&&((record.status==='submitted'&&record.user_id===me.id)||
+    (me.role==='manager'&&['submitted','approved'].includes(record.status)));
+  const editItem=canCorrect?(item,day)=>{
+    const column=(d.machines||[]).findIndex(machine=>machine.name?.trim().toLowerCase()===item.name.toLowerCase());
+    const dayIndex=day?Math.round((Date.parse(day)-Date.parse(recWeek(record)))/864e5):-1;
+    const row=dayIndex>=0&&dayIndex<7?dayIndex:-1;
+    return `<button class="alt" type="button" onclick="correctDocketHours(${record.id},${column},${row})">${esc(item.name)} · Edit</button>`;
+  }:null;
   return `<p><b>Project</b> ${esc(d.job)} · Week commencing ${esc(dateLabel(recWeek(record)))}</p>
     <h3>Description of works</h3><div style="white-space:pre-wrap">${esc(d.description||'Not recorded')}</div>
     <h3>Daily recorded quantities</h3>
-    ${dailyQuantityTables(lines)}
+    ${canCorrect?`<button class="alt" type="button" onclick="openDocket(${record.id})">Edit docket dates and details</button>`:''}
+    ${dailyQuantityTables(lines,editItem)}
     <h3>Docket totals</h3>
-    ${projectQuantityTables(lines)}
+    ${projectQuantityTables(lines,editItem)}
     ${d.notes?`<h3>Notes</h3><p style="white-space:pre-wrap">${esc(d.notes)}</p>`:''}
     ${crewView?'':cartageView(d.loads)+photoView(d.photos)}`;
 }
@@ -1698,6 +1707,14 @@ function openSharedDocket(projectId,week=$('#project-week-'+projectId)?.value){
 }
 
 function openDocket(id,sharedProjectId=null,sharedWeek=null){let r=records.find(x=>x.id===id&&x.type==='docket'&&(x.user_id===me.id||me.role==='manager'));if(id&&!r)return;let correction=r&&['submitted','approved'].includes(r.status)&&(me.role==='manager'||r.user_id===me.id&&r.status==='submitted');if(r&&!correction&&!editable(r))return;activeDocket=r||null;const project=catalog.find(item=>item.kind==='job'&&item.id===sharedProjectId);let d=r?.data||(project?{job:project.name,job_catalog_id:project.id}:{}),w=sharedWeek||(r?recWeek(r):weekOf(today()));docketPhotos=structuredClone(d.photos||[]);cartageLoads=structuredClone(d.loads||[]);legacyMaterials=structuredClone((d.materials||[]).filter(x=>!x.fromCartage));$('#screen').innerHTML='<section class="card"><button class="alt" onclick="docket()">← My dockets</button><h2>Weekly machine & materials docket</h2><label>Employee</label><b>'+esc(r?.employee||me.name)+'</b><label>Week commencing Monday</label><input id="dw" type="date" lang="en-AU" value="'+w+'"><label>Job/Project/Name</label><select id="djselect" onchange="chooseDocketJob()"><option value="">Select project</option>'+catalog.filter(c=>c.kind==='job').map(c=>'<option value="'+c.id+'" '+((d.job_catalog_id?Number(d.job_catalog_id)===c.id:d.job===c.name)?'selected':'')+'>'+esc(c.name)+'</option>').join('')+'<option value="other" '+(d.job&&!catalog.some(c=>c.kind==='job'&&(d.job_catalog_id?Number(d.job_catalog_id)===c.id:d.job===c.name))?'selected':'')+'>Other / one-off job</option></select><input id="dj" placeholder="Enter one-off job name" value="'+esc(d.job||'')+'" style="display:none"><label>Description of works</label><textarea id="dworks" rows="4" placeholder="Describe the work completed on this job">'+esc(d.description||'')+'</textarea><datalist id="machinecatalog">'+catalog.filter(c=>c.kind==='machine').map(c=>'<option value="'+esc(c.name)+'">').join('')+'</datalist><h3>Machine Hrs/Labour</h3><div id="machinegrid"></div><div id="docket-live-machine"></div><button class="alt" onclick="addMachineColumn()">+ Add equipment / labour</button><h3>Quarry loads &amp; cartage</h3><p>Choose tonnes or cubic metres for each load. You can save an incomplete load as a draft.</p><div id="cartage"></div><div id="docket-live-material"></div><button class="alt" onclick="addCartage()">+ Add load</button><p>Total loads: <b id="loadcount">0</b> · Total quantity: <b id="loadtotal">0.00</b></p><div id="loadsummary"></div><p>Total Machine Hrs/Labour: <b id="wh">0</b></p><label>Notes</label><textarea id="dn">'+esc(d.notes||'')+'</textarea>'+photoEditor()+(correction?'<button onclick="saveDocketCorrection('+r.id+')">Save corrected docket</button>':'<div class="actions"><button onclick="saveWeekly(false)">Save draft</button><button onclick="saveWeekly(true)">'+(project?'Submit my docket':'Submit docket')+'</button>'+(project?'<button class="alt" onclick="saveWeekly(true,true)">Submit project docket</button>':'')+'</div>')+'</section>';machineColumns=(d.machines||[]).map(x=>{let daily=x.daily;if(!daily){daily=Array(7).fill(0);daily[Math.max(0,Math.min(6,Math.round((new Date(r?.date||w)-new Date(w))/864e5)))]=x.qty}return {name:x.name,daily:[...daily]}});while(machineColumns.length<5)machineColumns.push({name:'',daily:Array(7).fill('')});renderMachineGrid();renderPhotos();renderCartage();chooseDocketJob(true);setupDocketCrewEntries(Boolean(project));if(project){$('#djselect').disabled=true;$('#dw').disabled=true;}if(correction)autoDraft=null;else {beginAuto("docket");autoDraft.sharedProjectId=project?.id;}}
+function correctDocketHours(id,column,day){
+  openDocket(id);
+  if(activeDocket?.id!==id||column<0)return;
+  const table=$('#machinegrid table');
+  const row=day<0?table?.tHead?.rows[0]:table?.tBodies[0]?.rows[day];
+  row?.cells[column+1]?.querySelector('input')?.focus();
+}
+
 async function saveDocketCorrection(id){try{if(photoBusy)throw Error('Wait for photos to finish loading');let {w,data}=draftSnapshot('docket');if(!w||weekOf(w)!==w)throw Error('Week commencing must be a Monday');if(!data.job)throw Error('Select a job');cartageMaterials(w,true);if(!data.photos.length&&![...data.machines,...data.materials].some(x=>x.qty>0))throw Error('Enter a quantity');await api('/records/'+id,{method:'PUT',body:JSON.stringify({data,week:w})});await refresh();if(me.role==='manager')office();else docket();notify('Corrected docket saved — awaiting approval')}catch(e){notify(e.message,true)}}
 function addWeeklyRow(key,x={}){let tr=document.createElement('tr'),mat=key==='dt';tr.innerHTML='<td><input style="min-width:150px" class="wn" '+(mat?'':'list="machinecatalog"')+' placeholder="'+(mat?'Material':'')+'" value="'+esc(x.name||'')+'"></td>'+(mat?'<td><select style="min-width:95px" class="wu"><option value="">Select</option>'+[...new Set(['Ton','Meters',...(x.unit? [x.unit]:[])])].map(u=>'<option value="'+esc(u)+'" '+(u===x.unit?'selected':'')+'>'+esc(u)+'</option>').join('')+'</select></td>':'')+Array.from({length:7},(_,i)=>'<td><input style="min-width:65px" class="wq" type="number" min="0" step="any" value="'+esc(x.daily?.[i]||'')+'" oninput="weeklyCalc()"></td>').join('')+'<td class="wt">0</td><td><button class="alt" onclick="this.closest(\'tr\').remove();weeklyCalc()">×</button></td>';$('#'+key).append(tr);weeklyCalc()}
 function weeklyCalc(){let sum=0;for(let tr of document.querySelectorAll('#dm tr,#dt tr')){let n=[...tr.querySelectorAll('.wq')].reduce((a,x)=>a+(+x.value||0),0);tr.querySelector('.wt').textContent=n.toFixed(2);if(tr.parentElement.id==='dm')sum+=n}if($('#wh'))$('#wh').textContent=sum.toFixed(2)}
