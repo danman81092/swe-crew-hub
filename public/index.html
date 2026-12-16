@@ -120,6 +120,8 @@ button:focus-visible{outline:2px solid #3faeff;outline-offset:2px}
     <input id="account-switch-name" required autocomplete="username">
     <label for="account-switch-pin">4-digit PIN</label>
     <input id="account-switch-pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required autocomplete="current-password">
+    <label><input id="remember-account-switch" type="checkbox" style="width:auto;min-height:0"> Remember both accounts on this device</label>
+    <p>Use this on your own device. Sign out to clear both sessions.</p>
     <p id="account-switch-error" role="alert" hidden></p>
     <div class="actions">
       <button type="button" class="alt" id="account-switch-cancel">Cancel</button>
@@ -1122,8 +1124,27 @@ const accountSwitchChannel = typeof BroadcastChannel === 'function'
 
 accountSwitchChannel?.addEventListener('message', () => window.location.reload());
 
-function openAccountSwitch() {
-  if (!me || (navDirty && !confirm('Switch accounts? Any changes not saved may be lost.'))) return;
+let accountSwitchPending = false;
+function reloadSwitchedAccount() {
+  accountSwitchChannel?.postMessage('changed');
+  window.location.reload();
+}
+
+async function openAccountSwitch() {
+  if (!me || accountSwitchPending || (navDirty && !confirm('Switch accounts? Any changes not saved may be lost.'))) return;
+
+  accountSwitchPending = true;
+  try {
+    if ((await post('/switch-account', {})).switched) {
+      reloadSwitchedAccount();
+      return;
+    }
+  } catch (error) {
+    notify(error.message, true);
+    return;
+  } finally {
+    accountSwitchPending = false;
+  }
 
   $('#logout').open = false;
   accountSwitchForm.reset();
@@ -1154,7 +1175,7 @@ accountSwitchForm.addEventListener('submit', async event => {
   accountSwitchCancel.disabled = accountSwitchSubmit.disabled = true;
   const currentName = me.name;
   try {
-    await post('/login', {name: accountSwitchName.value.trim(), pin: accountSwitchPin.value});
+    await post('/login', {name: accountSwitchName.value.trim(), pin: accountSwitchPin.value, rememberSwitch: $('#remember-account-switch').checked});
   } catch (error) {
     accountSwitchError.textContent = error.message;
     accountSwitchError.hidden = false;
@@ -1165,15 +1186,14 @@ accountSwitchForm.addEventListener('submit', async event => {
 
   accountSwitchPin.value = '';
   try { sessionStorage.setItem(previousAccountKey, currentName); } catch {}
-  accountSwitchChannel?.postMessage('changed');
-  window.location.reload();
+  reloadSwitchedAccount();
 });
 
 function login(){ $('#screen').innerHTML=`<section class="card" style="max-width:430px;margin:50px auto"><h2>Welcome to SWE Crew</h2><p>Enter your employee name and 4-digit PIN.</p><form id="loginform"><label>Employee name</label><input id="username" required autocomplete="username" placeholder="e.g. Brandon"><label>4-digit PIN</label><input id="pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required autocomplete="current-password"><div class="actions"><button>Sign in →</button></div></form></section>`;$('#loginform').onsubmit=async e=>{e.preventDefault();try{me=await post('/login',{name:$('#username').value,pin:$('#pin').value});await start()}catch(err){notify(err.message,true)}}}
 async function start(){await refresh();$('#logout').style.display='block';updateHeaderIdentity();$('#nav').classList.remove('hidden');setupNav();go('home');if(me.role==='employee')registerMorningOnHome()}
 function updateHeaderIdentity(){let name=document.getElementById('headerUserName'),role=document.getElementById('headerUserRole');if(!name||!role)return;name.textContent=me?.name||'My Account';role.textContent=me?.role==='manager'?'Management':'Crew Member'}
 function accountPage(){if(!me)return;$('#logout').open=false;$('#screen').innerHTML='<section class="card"><h2>My Account</h2><p>Account type: '+esc(me.role)+'</p><form id="accountform"><label>Name (also used to sign in)</label><input name="name" required maxlength="100" autocomplete="username"><label>Current PIN</label><input name="currentPin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="current-password" required><label>New PIN (optional)</label><input name="newPin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="new-password"><label>Confirm new PIN</label><input name="confirmPin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="new-password"><button>Save account changes</button><button type="button" class="alt" onclick="go(\'home\')">Cancel</button></form></section>';let f=$('#accountform');f.elements.name.value=me.name;f.onsubmit=async ev=>{ev.preventDefault();let d=Object.fromEntries(new FormData(f));if(d.newPin!==d.confirmPin)return notify('New PINs do not match',true);let b=f.querySelector('button');b.disabled=true;try{me=await post('/me/account',{name:d.name,currentPin:d.currentPin,newPin:d.newPin});updateHeaderIdentity();await refresh();go('home');notify('Account updated. Use your new details next time you sign in.')}catch(e){notify(e.message,true)}finally{b.disabled=false}}}
-async function logout(){$('#logout').open=false;await post('/logout',{});try{sessionStorage.removeItem(previousAccountKey)}catch{}me=null;$('#nav').classList.add('hidden');$('#logout').style.display='none';login()}
+async function logout(){$('#logout').open=false;await post('/logout',{});accountSwitchChannel?.postMessage('changed');try{sessionStorage.removeItem(previousAccountKey)}catch{}me=null;$('#nav').classList.add('hidden');$('#logout').style.display='none';login()}
 const motivationQuotes = [
   "Start with what you can control. Give it everything you've got.",
   "A hard day can still be a good day. Pick one thing to do well and build from there.",
