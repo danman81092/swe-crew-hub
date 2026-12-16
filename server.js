@@ -102,6 +102,9 @@ db.exec(`
     task_id INTEGER PRIMARY KEY REFERENCES equipment_maintenance(id) ON DELETE CASCADE,
     photo TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS equipment_maintenance_archive (
+    equipment_id INTEGER PRIMARY KEY REFERENCES equipment(id) ON DELETE CASCADE
+  );
   CREATE INDEX IF NOT EXISTS equipment_maintenance_machine
     ON equipment_maintenance(equipment_id, completed_at);
 `);
@@ -129,17 +132,46 @@ app.get('/api/equipment-maintenance', auth, (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json(db.prepare(`
     SELECT e.id, e.name, e.category, COUNT(t.id) AS open_count,
+           a.equipment_id IS NOT NULL AS archived,
            EXISTS(SELECT 1 FROM equipment_photos p WHERE p.equipment_id = e.id) AS has_photo
     FROM equipment e
     LEFT JOIN equipment_maintenance t ON t.equipment_id = e.id AND t.completed_at IS NULL
+    LEFT JOIN equipment_maintenance_archive a ON a.equipment_id = e.id
+    WHERE a.equipment_id IS NULL OR ?
     GROUP BY e.id ORDER BY e.name COLLATE NOCASE
-  `).all());
+  `).all(req.user.role === 'manager' ? 1 : 0));
 });
 
-app.get('/api/equipment-maintenance/:machineId', auth, (req, res) => {
+app.put('/api/equipment-maintenance/:machineId/archive', auth, manager, (req, res) => {
+  const {archived} = req.body ?? {};
+  if (typeof archived !== 'boolean') {
+    return res.status(400).json({error: 'Choose whether to remove or restore this equipment'});
+  }
+  const machine = db.prepare('SELECT id FROM equipment WHERE id = ?').get(req.params.machineId);
+  if (!machine) return res.status(404).json({error: 'Equipment not found'});
+  if (archived) {
+    db.prepare('INSERT OR IGNORE INTO equipment_maintenance_archive(equipment_id) VALUES (?)').run(machine.id);
+  } else {
+    db.prepare('DELETE FROM equipment_maintenance_archive WHERE equipment_id = ?').run(machine.id);
+  }
+  res.json({ok: true});
+});
+
+function maintenanceAccess(req, res, next) {
+  if (req.user.role !== 'manager' && db.prepare(
+    'SELECT 1 FROM equipment_maintenance_archive WHERE equipment_id = ?'
+  ).get(req.params.machineId)) {
+    res.set('Cache-Control', 'no-store');
+    return res.status(404).json({error: 'This machine was removed from the maintenance list'});
+  }
+  next();
+}
+
+app.get('/api/equipment-maintenance/:machineId', auth, maintenanceAccess, (req, res) => {
   res.set('Cache-Control', 'no-store');
   const machine = db.prepare(`
     SELECT e.id, e.name, e.category,
+           EXISTS(SELECT 1 FROM equipment_maintenance_archive a WHERE a.equipment_id = e.id) AS archived,
            EXISTS(SELECT 1 FROM equipment_photos p WHERE p.equipment_id = e.id) AS has_photo
     FROM equipment e WHERE e.id = ?
   `).get(req.params.machineId);
@@ -157,7 +189,7 @@ app.get('/api/equipment-maintenance/:machineId', auth, (req, res) => {
   res.json({machine, tasks});
 });
 
-app.post('/api/equipment-maintenance/:machineId', auth, offlineOnce, (req, res) => {
+app.post('/api/equipment-maintenance/:machineId', auth, offlineOnce, maintenanceAccess, (req, res) => {
   const machine = db.prepare('SELECT id FROM equipment WHERE id = ?').get(req.params.machineId);
   if (!machine) return res.status(404).json({error: 'Equipment not found'});
   const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
@@ -181,7 +213,7 @@ app.post('/api/equipment-maintenance/:machineId', auth, offlineOnce, (req, res) 
   res.status(201).json({id});
 });
 
-app.get('/api/equipment-maintenance/:machineId/:taskId/photo', auth, (req, res) => {
+app.get('/api/equipment-maintenance/:machineId/:taskId/photo', auth, maintenanceAccess, (req, res) => {
   const row = db.prepare(`
     SELECT p.photo FROM equipment_maintenance_photos p
     JOIN equipment_maintenance t ON t.id = p.task_id
@@ -192,7 +224,7 @@ app.get('/api/equipment-maintenance/:machineId/:taskId/photo', auth, (req, res) 
   res.type('image/jpeg').send(Buffer.from(row.photo.slice('data:image/jpeg;base64,'.length), 'base64'));
 });
 
-app.put('/api/equipment-maintenance/:machineId/:taskId/complete', auth, (req, res) => {
+app.put('/api/equipment-maintenance/:machineId/:taskId/complete', auth, maintenanceAccess, (req, res) => {
   const task = db.prepare('SELECT id FROM equipment_maintenance WHERE id = ? AND equipment_id = ?')
     .get(req.params.taskId, req.params.machineId);
   if (!task) return res.status(404).json({error: 'Repair item not found'});
