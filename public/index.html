@@ -1321,7 +1321,7 @@ function draftSnapshot(type){if(type==='timesheet'){let w=$('#week').value;retur
 function beginAuto(type){let el=type==='timesheet'?$('#week'):$('#dw');let tag=document.createElement('p');tag.className='muted';tag.textContent=type==='timesheet'?'Automatic draft saving is on':'';tag.setAttribute('role','status');el.parentNode.insertBefore(tag,el.nextSibling);let state={type,el,tag,user:me.id,last:null};try{state.last=JSON.stringify(draftSnapshot(type))}catch{}autoDraft=state}
 async function draftSave(type,submit,automatic){let state=autoDraft;if(!state||state.type!==type||!state.el.isConnected||state.user!==me?.id)return;if(autoBusy||photoBusy&&type==='docket'){if(!automatic)saveFeedback('Saving in progress — try again shortly',true);return}autoBusy=true;try{if(type==='docket'&&submit&&!validateDocketForm(true))return;let {w,data}=draftSnapshot(type),snapshot=JSON.stringify({w,data});if(automatic&&snapshot===state.last)return;if(!w||weekOf(w)!==w||type==='docket'&&!data.job)throw Error('Enter a job and valid Monday to save');if(type==='timesheet'&&submit&&!data.signature)throw Error('Please sign your timesheet first');if(type==='docket'&&submit)cartageMaterials(w,true);const hasDocketEntries=type==='docket'&&(data.photos.length||[...data.machines,...data.materials].some(x=>x.qty>0));
 if(type==='docket'&&submit&&!hasDocketEntries)throw Error('Enter a quantity before saving');
-let id=type==='timesheet'?editing:activeDocket?.id;state.tag.textContent='Saving…';if(id)await api('/records/'+id,{method:'PUT',body:JSON.stringify({data,...(type==='docket'?{week:w}:{})})});else{id=(await post('/records',{type,date:w,week:w,data})).id}if(state!==autoDraft||!state.el.isConnected){await refresh();return}if(type==='timesheet')editing=id;else activeDocket={id};state.el.disabled=true;state.last=snapshot;state.tag.textContent='Draft saved online · '+new Date().toLocaleTimeString('en-AU',{hour12:true});if(submit){await post('/records/'+id+'/submit',{});autoDraft=null;await refresh();type==='timesheet'?go('history'):docket();notify(type==='docket'?'Docket saved and sent to office':'Submitted to office')}else{await refresh();if(!automatic)saveFeedback('✓ Draft saved successfully')}}catch(e){if(state.el.isConnected)state.tag.textContent='Not saved — '+e.message;if(!automatic)saveFeedback('Not saved — '+e.message,true)}finally{autoBusy=false}}
+let id=type==='timesheet'?editing:activeDocket?.id;state.tag.textContent='Saving…';if(id)await api('/records/'+id,{method:'PUT',body:JSON.stringify({data,...(type==='docket'?{week:w}:{})})});else{id=(await post('/records',{type,date:w,week:w,data})).id}if(state!==autoDraft||!state.el.isConnected){await refresh();return}if(type==='timesheet')editing=id;else activeDocket={id};state.el.disabled=true;state.last=snapshot;state.tag.textContent='Draft saved online · '+new Date().toLocaleTimeString('en-AU',{hour12:true});if(submit){await post('/records/'+id+'/submit',{});autoDraft=null;await refresh();type==='timesheet'?go('history'):viewCrewDocket(id);notify(type==='docket'?'Docket saved and sent to office':'Submitted to office')}else{await refresh();if(!automatic)saveFeedback('✓ Draft saved successfully')}}catch(e){if(state.el.isConnected)state.tag.textContent='Not saved — '+e.message;if(!automatic)saveFeedback('Not saved — '+e.message,true)}finally{autoBusy=false}}
 setInterval(()=>{if(autoDraft?.type==='timesheet'&&autoDraft.el.isConnected&&me?.id===autoDraft.user)draftSave('timesheet',false,true)},3000);
 
 function timesheet(id){let old=records.find(r=>r.id===id&&r.user_id===me.id&&r.type==="timesheet"&&editable(r))||(!id&&records.find(r=>r.user_id===me.id&&r.type==="timesheet"&&r.status==="draft"&&recWeek(r)===monday()));editing=old?.id||null;let mon=old?recWeek(old):monday();$('#screen').innerHTML=`<section class="card"><h2>Weekly timesheet</h2><label>Week commencing (Monday)</label><input id="week" type="date" value="${mon}" ${old?"disabled":""} onchange="buildDays()"><div id="days"></div><div class="row"><b>Weekly total</b><span class="number" id="total">0.00 hrs</span></div><h3>Employee signature</h3><p class="muted">Sign with your finger. Signature is required before submitting.</p><canvas id="sig" class="signature"></canvas><div class="actions"><button class="alt" onclick="clearSig()">Clear signature</button><button onclick="saveTimesheet(false)">Save draft</button><button onclick="saveTimesheet(true)">Sign & submit</button></div></section>`;buildDays();signature="";setupSig();if(old){document.querySelectorAll("[data-day]").forEach((el,i)=>{let d=old.data.days[i];for(let k of ["kind","start","finish","break"])el.querySelector("."+k).value=d[k]??"";restoreClock(el,'start');restoreClock(el,'finish');el.querySelector(".desc").value=d.description||""});calc()}beginAuto("timesheet")}
@@ -1536,14 +1536,87 @@ function setupDocketCrewEntries(shared=false) {
   refresh();
 }
 
-let crewDocketRows=[];
+let crewDocketRows=[],crewDocketError='';
+const docketNameKey=value=>String(value||'').trim().toLowerCase();
+function combinedDocketRows(){
+  // Prefer the full locally authorised own record over a crew summary of the same record.
+  const unique=new Map();
+  for(const row of [...crewDocketRows,...mineDockets()])unique.set(String(row.id),row);
+  return [...unique.values()].sort((a,b)=>recWeek(b).localeCompare(recWeek(a))||b.id-a.id);
+}
+function docketMatchesProject(row,project){
+  return row.data.job_catalog_id?Number(row.data.job_catalog_id)===Number(project.id):docketNameKey(row.data.job)===docketNameKey(project.name);
+}
+function docketGroup(projectId,representativeId){
+  const projects=catalog.filter(item=>item.kind==='job');
+  const all=combinedDocketRows();
+  const project=projects.find(item=>Number(item.id)===Number(projectId));
+  if(project)return {project,name:project.name,entries:all.filter(row=>docketMatchesProject(row,project))};
+  const representative=all.find(row=>Number(row.id)===Number(representativeId));
+  if(!representative)return null;
+  const registered=projects.find(item=>docketMatchesProject(representative,item));
+  if(registered)return {project:registered,name:registered.name,entries:all.filter(row=>docketMatchesProject(row,registered))};
+  const key=docketNameKey(representative.data.job);
+  return {project:null,name:representative.data.job,entries:all.filter(row=>!projects.some(item=>docketMatchesProject(row,item))&&docketNameKey(row.data.job)===key)};
+}
+function combinedDocketDailyTables(entries){
+  const days=new Map();
+  for(const row of entries){
+    for(const line of docketQuantityLines(row)){
+      if(!days.has(line.day))days.set(line.day,[]);
+      days.get(line.day).push({line,row});
+    }
+  }
+  const format=qty=>qty.toLocaleString('en-AU',{maximumFractionDigits:4});
+  return [...days].sort(([a],[b])=>b.localeCompare(a)).map(([day,items])=>{
+    return '<h4>'+esc(dateLabel(day)||'Date unavailable')+'</h4>'+['machine','material'].map(kind=>{
+      const lines=items.filter(item=>item.line.kind===kind);
+      if(!lines.length)return '';
+      return '<div class="tablewrap"><table aria-label="'+(kind==='machine'?'Machine hours and labour':'Quarry loads and materials')+'"><thead><tr><th>Employee</th><th>'+(kind==='machine'?'Equipment / labour':'Material')+'</th><th>Quantity</th></tr></thead><tbody>'+lines.map(({line,row})=>{
+        const action=docketLineAction(line);
+        return '<tr '+(action?rowEditAttributes(action):'')+'><td>'+esc(row.employee||'Employee')+(row.status==='draft'?' <small>(draft)</small>':row.status==='returned'?' <small>(returned)</small>':'')+'</td><td>'+(action?rowEditButton(line.name):esc(line.name))+'</td><td>'+format(line.qty)+' '+esc(line.unit)+'</td></tr>';
+      }).join('')+'</tbody></table></div>';
+    }).join('');
+  }).join('')||'<p>No daily quantities recorded.</p>';
+}
+function combinedDocketNotes(entries){
+  return entries.map(row=>{
+    const d=row.data;
+    const own=mineDockets().some(record=>record.id===row.id);
+    const edit=own&&canEditDocket(row);
+    const photoContent=own&&(d.photos||[]).some(safePhoto)?photoView(d.photos):'';
+    const loadPhotos=own?(d.loads||[]).filter(load=>safePhoto(load.photo)).map(load=>'<div class="day"><b>'+esc(dateLabel(load.date))+' · '+esc(load.material)+'</b><img loading="lazy" style="width:100%;max-width:500px" src="'+safePhoto(load.photo)+'" alt="Weighbridge docket"><a download="weighbridge-docket.jpg" href="'+safePhoto(load.photo)+'">Download photo</a></div>').join(''):'';
+    if(!d.description&&!d.notes&&!photoContent&&!loadPhotos&&!edit)return '';
+    return '<div class="line"><b>'+esc(row.employee||'Employee')+' · '+esc(weekLabel(recWeek(row)))+'</b><p class="muted">'+esc(row.status)+'</p>'+
+      (d.description?'<p style="white-space:pre-wrap">'+esc(d.description)+'</p>':'')+
+      (d.notes?'<p style="white-space:pre-wrap"><b>Notes: </b>'+esc(d.notes)+'</p>':'')+
+      photoContent+loadPhotos+(edit?'<button class="alt" onclick="openDocket('+Number(row.id)+')">Edit my entry</button>':'')+'</div>';
+  }).join('')||'<p>No notes or photos recorded.</p>';
+}
+function openCombinedDocket(projectId=null,representativeId=null,selectedWeek=''){
+  const group=docketGroup(projectId,representativeId);
+  if(!group)return docket();
+  activeDocket=null;
+  autoDraft=null;
+  const {project,name,entries}=group;
+  const weeks=[...new Set([weekOf(today()),...entries.map(recWeek)])].sort().reverse();
+  const selected=weeks.includes(selectedWeek)?selectedWeek:'';
+  const visible=selected?entries.filter(row=>recWeek(row)===selected):entries;
+  const lines=visible.flatMap(docketQuantityLines);
+  const args=(project?Number(project.id):'null')+','+(project?'null':Number(representativeId));
+  const options=weeks.map(week=>'<option value="'+esc(week)+'" '+(week===selected?'selected':'')+'>'+esc(weekLabel(week))+'</option>').join('');
+  const add=project?'<button onclick="openSharedDocket('+Number(project.id)+',document.getElementById(\'combined-docket-week\').value||weekOf(today()))">+ Add / edit my weekly entries</button>':'';
+  $('#screen').innerHTML='<section class="card"><button class="alt" onclick="docket()">← Job Dockets</button><h2>'+esc(name)+'</h2>'+
+    '<label for="combined-docket-week">Show entries</label><select id="combined-docket-week" onchange="openCombinedDocket('+args+',this.value)"><option value="">All weeks</option>'+options+'</select>'+
+    '<div class="actions">'+add+'</div>'+
+    (crewDocketError?'<p class="notice bad">Could not load all crew dockets. '+esc(crewDocketError)+'</p>':'')+
+    '<h3>Daily recorded quantities</h3>'+combinedDocketDailyTables(visible)+
+    '<h3>'+(selected?'Weekly totals':'Project totals')+'</h3><p class="muted">Includes saved entries, including drafts and returned entries marked above.</p>'+projectQuantityTables(lines)+
+    '<h3>Work descriptions, notes and photos</h3>'+combinedDocketNotes(visible)+'</section>';
+}
 
 function viewCrewDocket(id){
-  const row=[...mineDockets(),...crewDocketRows].find(docket=>docket.id===id);
-  if(!row)return;
-  $('#screen').innerHTML=`<section class="card"><button class="alt" onclick="docket()">← Job Dockets</button>
-    <h2>${esc(row.data.job)}</h2><p>${esc(row.employee)} · ${esc(row.status)}</p>
-    ${docketRecordView(row,!mineDockets().some(docket=>docket.id===id))}</section>`;
+  openCombinedDocket(null,id);
 }
 
 async function docket(){
@@ -1554,41 +1627,26 @@ async function docket(){
   let crew=[];
   try { await refresh(); } catch(error) { if(loading.isConnected){loading.textContent=error.message;return} }
   if(!loading.isConnected)return;
-  let crewError='';
-  try { crew=await api('/project-dockets'); } catch(error) { crewError=error.message; }
+  crewDocketError='';
+  try { crew=await api('/project-dockets'); } catch(error) { crewDocketError=error.message; }
   if(!loading.isConnected)return;
   crewDocketRows=crew;
-  const dockets=[...mineDockets(),...crew].sort((a,b)=>recWeek(b).localeCompare(recWeek(a))||b.id-a.id);
+  const all=combinedDocketRows();
   const projects=catalog.filter(item=>item.kind==='job');
-  const matchesProject=(row,project)=>row.data.job_catalog_id
-    ?Number(row.data.job_catalog_id)===project.id
-    :String(row.data.job||'').trim().toLowerCase()===project.name.trim().toLowerCase();
-  const docketButton=row=>`<div class="line"><b>${esc(row.employee)} · ${esc(weekLabel(recWeek(row)))}</b><p>${esc(row.status)}</p><div class="actions"><button class="alt" onclick="viewCrewDocket(${row.id})">View docket</button>${canEditDocket(row)?`<button onclick="openDocket(${row.id})">Edit docket</button>`:''}</div></div>`;
-
   const cards=projects.map(project=>{
-    const entries=dockets.filter(row=>matchesProject(row,project));
-    const weeks=[...new Set([weekOf(today()),...entries.map(recWeek)])].sort().reverse();
-    const pending=entries.filter(row=>row.user_id===me.id&&canEditDocket(row)).map(recWeek).sort().at(-1);
-    const selected=pending||(entries.length?recWeek(entries[0]):weekOf(today()));
-    return `<div class="line docket-list-card"><div class="docket-list-main">
-      <h3 class="docket-project-name">${esc(project.name)}</h3>
-      ${weeks.length>1?`<label for="project-week-${project.id}">Week commencing</label>`:''}
-      <select id="project-week-${project.id}" ${weeks.length===1?'hidden':''}>
-        ${weeks.map(week=>`<option value="${esc(week)}" ${week===selected?'selected':''}>${esc(weekLabel(week))}</option>`).join('')}
-      </select>
-      <button class="alt" onclick="openSharedDocket(${project.id})">Open docket</button>
-      ${entries.length?`<details><summary>Saved dockets (${entries.length})</summary>
-        <div class="actions">${entries.map(docketButton).join('')}</div></details>`:''}
-    </div></div>`;
+    const entries=all.filter(row=>docketMatchesProject(row,project));
+    return '<div class="line docket-list-card"><div class="docket-list-main"><h3 class="docket-project-name">'+esc(project.name)+'</h3>'+
+      '<button class="alt" onclick="openCombinedDocket('+Number(project.id)+')">Open docket</button>'+
+      (entries.length?'<p class="muted">'+entries.length+' saved '+(entries.length===1?'entry':'entries')+'</p>':'')+'</div></div>';
   }).join('');
-  const oneOffs=dockets.filter(row=>!projects.some(project=>matchesProject(row,project)));
-  $('#screen').innerHTML='<section class="card hero"><h2>Job Dockets</h2></section><section class="card"><button onclick="openDocket()">+ Create new docket</button>'+cards+
-    oneOffs.map(row=>`<div class="line docket-list-card"><div class="docket-list-main">
-      <h3 class="docket-project-name">${esc(row.data.job)}</h3>
-      ${docketButton(row)}
-
-    </div></div>`).join('')+
-    (crewError?'<p>Could not load crew dockets. '+esc(crewError)+'</p>':'')+'</section>';
+  const oneOffs=new Map();
+  for(const row of all.filter(row=>!projects.some(project=>docketMatchesProject(row,project)))){
+    const key=docketNameKey(row.data.job);
+    if(!oneOffs.has(key))oneOffs.set(key,row);
+  }
+  screen.innerHTML='<section class="card hero"><h2>Job Dockets</h2></section><section class="card"><button onclick="openDocket()">+ Create new docket</button>'+cards+
+    [...oneOffs.values()].map(row=>'<div class="line docket-list-card"><div class="docket-list-main"><h3 class="docket-project-name">'+esc(row.data.job)+'</h3><button class="alt" onclick="openCombinedDocket(null,'+Number(row.id)+')">Open docket</button></div></div>').join('')+
+    (crewDocketError?'<p>Could not load crew dockets. '+esc(crewDocketError)+'</p>':'')+'</section>';
 }
 
 
@@ -1771,7 +1829,7 @@ function validateDocketForm(scroll=false){
   return !issues.length;
 }
 function refreshDocketValidation(){if($('#docket-validation')?.dataset.checked==='true')validateDocketForm()}
-function openDocket(id,sharedProjectId=null,sharedWeek=null){let r=records.find(x=>x.id===id&&x.type==='docket'&&(x.user_id===me.id||me.role==='manager'));if(id&&!r)return;let correction=canCorrectDocket(r);if(r&&!canEditDocket(r))return;activeDocket=r||null;const project=catalog.find(item=>item.kind==='job'&&item.id===sharedProjectId);let d=r?.data||(project?{job:project.name,job_catalog_id:project.id}:{}),w=sharedWeek||(r?recWeek(r):weekOf(today()));docketPhotos=structuredClone(d.photos||[]);cartageLoads=structuredClone(d.loads||[]);legacyMaterials=structuredClone((d.materials||[]).filter(x=>!x.fromCartage));$('#screen').innerHTML='<section class="card"><button class="alt" onclick="'+(r?(me.role==='manager'?'viewRecord('+r.id+')':'viewCrewDocket('+r.id+')'):'docket()')+'">← Back</button><h2>Weekly machine & materials docket</h2><div id="docket-validation" class="docket-error" role="alert" hidden></div><label>Employee</label><b>'+esc(r?.employee||me.name)+'</b><label>Week commencing Monday</label><input id="dw" type="date" lang="en-AU" value="'+w+'"><label>Job/Project/Name</label><select id="djselect" onchange="chooseDocketJob()"><option value="">Select project</option>'+catalog.filter(c=>c.kind==='job').map(c=>'<option value="'+c.id+'" '+((d.job_catalog_id?Number(d.job_catalog_id)===c.id:d.job===c.name)?'selected':'')+'>'+esc(c.name)+'</option>').join('')+'<option value="other" '+(d.job&&!catalog.some(c=>c.kind==='job'&&(d.job_catalog_id?Number(d.job_catalog_id)===c.id:d.job===c.name))?'selected':'')+'>Other / one-off job</option></select><input id="dj" placeholder="Enter one-off job name" value="'+esc(d.job||'')+'" style="display:none"><label>Description of works</label><textarea id="dworks" rows="4" placeholder="Describe the work completed on this job">'+esc(d.description||'')+'</textarea><datalist id="machinecatalog">'+catalog.filter(c=>c.kind==='machine').map(c=>'<option value="'+esc(c.name)+'">').join('')+'</datalist><h3 id="docket-quantity-help">Machine Hrs/Labour</h3><div id="machinegrid"></div><div id="docket-live-machine"></div><button class="alt" onclick="addMachineColumn()">+ Add equipment / labour</button><h3>Quarry loads &amp; cartage</h3><p>Choose tonnes or cubic metres for each load. Complete the material, quantity and delivery date before saving.</p><div id="cartage"></div><div id="docket-live-material"></div><button class="alt" onclick="addCartage()">+ Add load</button><p>Total loads: <b id="loadcount">0</b> · Total quantity: <b id="loadtotal">0.00</b></p><div id="loadsummary"></div><p>Total Machine Hrs/Labour: <b id="wh">0</b></p><label>Notes</label><textarea id="dn">'+esc(d.notes||'')+'</textarea>'+photoEditor()+(correction?'<button onclick="saveDocketCorrection('+r.id+')">Save docket</button>':'<div class="actions"><button onclick="saveWeekly()">Save docket</button></div>')+'</section>';machineColumns=(d.machines||[]).map(x=>{let daily=x.daily;if(!daily){daily=Array(7).fill(0);daily[Math.max(0,Math.min(6,Math.round((new Date(r?.date||w)-new Date(w))/864e5)))]=x.qty}return {name:x.name,daily:[...daily]}});while(machineColumns.length<5)machineColumns.push({name:'',daily:Array(7).fill('')});renderMachineGrid();renderPhotos();renderCartage();chooseDocketJob(true);setupDocketCrewEntries(Boolean(project));if(project){$('#djselect').disabled=true;$('#dw').disabled=true;}if(correction)autoDraft=null;else beginAuto("docket");const card=$('#docket-validation').closest('.card');card.addEventListener('input',refreshDocketValidation);card.addEventListener('change',refreshDocketValidation);}
+function openDocket(id,sharedProjectId=null,sharedWeek=null){let r=records.find(x=>x.id===id&&x.type==='docket'&&(x.user_id===me.id||me.role==='manager'));if(id&&!r)return;let correction=canCorrectDocket(r);if(r&&!canEditDocket(r))return;activeDocket=r||null;const project=catalog.find(item=>item.kind==='job'&&item.id===sharedProjectId);let d=r?.data||(project?{job:project.name,job_catalog_id:project.id}:{}),w=sharedWeek||(r?recWeek(r):weekOf(today()));docketPhotos=structuredClone(d.photos||[]);cartageLoads=structuredClone(d.loads||[]);legacyMaterials=structuredClone((d.materials||[]).filter(x=>!x.fromCartage));$('#screen').innerHTML='<section class="card"><button class="alt" onclick="'+(r?(me.role==='manager'?'viewRecord('+r.id+')':'viewCrewDocket('+r.id+')'):(project?'openCombinedDocket('+project.id+')':'docket()'))+'">← Back</button><h2>Weekly machine & materials docket</h2><div id="docket-validation" class="docket-error" role="alert" hidden></div><label>Employee</label><b>'+esc(r?.employee||me.name)+'</b><label>Week commencing Monday</label><input id="dw" type="date" lang="en-AU" value="'+w+'"><label>Job/Project/Name</label><select id="djselect" onchange="chooseDocketJob()"><option value="">Select project</option>'+catalog.filter(c=>c.kind==='job').map(c=>'<option value="'+c.id+'" '+((d.job_catalog_id?Number(d.job_catalog_id)===c.id:d.job===c.name)?'selected':'')+'>'+esc(c.name)+'</option>').join('')+'<option value="other" '+(d.job&&!catalog.some(c=>c.kind==='job'&&(d.job_catalog_id?Number(d.job_catalog_id)===c.id:d.job===c.name))?'selected':'')+'>Other / one-off job</option></select><input id="dj" placeholder="Enter one-off job name" value="'+esc(d.job||'')+'" style="display:none"><label>Description of works</label><textarea id="dworks" rows="4" placeholder="Describe the work completed on this job">'+esc(d.description||'')+'</textarea><datalist id="machinecatalog">'+catalog.filter(c=>c.kind==='machine').map(c=>'<option value="'+esc(c.name)+'">').join('')+'</datalist><h3 id="docket-quantity-help">Machine Hrs/Labour</h3><div id="machinegrid"></div><div id="docket-live-machine"></div><button class="alt" onclick="addMachineColumn()">+ Add equipment / labour</button><h3>Quarry loads &amp; cartage</h3><p>Choose tonnes or cubic metres for each load. Complete the material, quantity and delivery date before saving.</p><div id="cartage"></div><div id="docket-live-material"></div><button class="alt" onclick="addCartage()">+ Add load</button><p>Total loads: <b id="loadcount">0</b> · Total quantity: <b id="loadtotal">0.00</b></p><div id="loadsummary"></div><p>Total Machine Hrs/Labour: <b id="wh">0</b></p><label>Notes</label><textarea id="dn">'+esc(d.notes||'')+'</textarea>'+photoEditor()+(correction?'<button onclick="saveDocketCorrection('+r.id+')">Save docket</button>':'<div class="actions"><button onclick="saveWeekly()">Save docket</button></div>')+'</section>';machineColumns=(d.machines||[]).map(x=>{let daily=x.daily;if(!daily){daily=Array(7).fill(0);daily[Math.max(0,Math.min(6,Math.round((new Date(r?.date||w)-new Date(w))/864e5)))]=x.qty}return {name:x.name,daily:[...daily]}});while(machineColumns.length<5)machineColumns.push({name:'',daily:Array(7).fill('')});renderMachineGrid();renderPhotos();renderCartage();chooseDocketJob(true);setupDocketCrewEntries(Boolean(project));if(project){$('#djselect').disabled=true;$('#dw').disabled=true;}if(correction)autoDraft=null;else beginAuto("docket");const card=$('#docket-validation').closest('.card');card.addEventListener('input',refreshDocketValidation);card.addEventListener('change',refreshDocketValidation);}
 function canCorrectDocket(record){
   return Boolean(record?.type==='docket'&&['submitted','approved','returned'].includes(record.status)&&(me.role==='manager'||record.user_id===me.id));
 }
@@ -2310,7 +2368,7 @@ async function openProjectPrestarts(id) {
   }
 }
 
-const navNames=['go','home','crewProjectsPage','openCrewProject','openJobSwms','swmsPage','notificationsPage','costingPage','costJobView','costJobForm','costRateForm','machineCostPage','personalDetails','openEmployeeArchive','officeJobSwms','openProjectFolder','jobSwmsPage','openProjectPrestarts','office','officeReset','pickEmployee','pickFolder','pickWeek','pickJob','timesheet','docket','openDocket','submissionsHistory','viewRecord','plantPage','openPlant','prestartForm','serviceTracker','servicePlant','addPlant','editTargets','qualificationPage','qualificationForm','viewLicence','formsPage','assignForm','completeForm','formEvidence','toolboxPage','newTalk','openTalk','projectCompliance','complianceProject','manageSafety','manageEmployees','editEmployee','accountPage','managementPayroll','managementArchives','pendingTimesheets','adminTimesheet'];
+const navNames=['go','home','crewProjectsPage','openCrewProject','openJobSwms','swmsPage','notificationsPage','costingPage','costJobView','costJobForm','costRateForm','machineCostPage','personalDetails','openEmployeeArchive','officeJobSwms','openProjectFolder','jobSwmsPage','openProjectPrestarts','office','officeReset','pickEmployee','pickFolder','pickWeek','pickJob','timesheet','docket','openCombinedDocket','openDocket','submissionsHistory','viewRecord','plantPage','openPlant','prestartForm','serviceTracker','servicePlant','addPlant','editTargets','qualificationPage','qualificationForm','viewLicence','formsPage','assignForm','completeForm','formEvidence','toolboxPage','newTalk','openTalk','projectCompliance','complianceProject','manageSafety','manageEmployees','editEmployee','accountPage','managementPayroll','managementArchives','pendingTimesheets','adminTimesheet'];
 function navOfficeState(){return {mode:officeMode,user:officeUser,folder:officeFolder,week:officeWeek,job:officeJob}}
 function navRestoreOffice(o){if(!o)return;officeMode=o.mode;officeUser=o.user;officeFolder=o.folder;officeWeek=o.week;officeJob=o.job}
 const appBack=$('#app-back');
