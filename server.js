@@ -83,6 +83,71 @@ for(const [table,cols] of Object.entries({equipment:{next_hours:'REAL',next_kms:
 function optionalMeter(v){if(v==null||v==='')return null;let n=Number(v);if(!Number.isFinite(n)||n<0)throw Error('Invalid meter');return n}
 function targets(b){let date=b.next_date||null;if(date&&(!/^\d{4}-\d{2}-\d{2}$/.test(date)||isNaN(Date.parse(date))))throw Error('Invalid date');return [optionalMeter(b.next_hours),optionalMeter(b.next_kms),date]}
 app.get('/api/equipment',auth,(req,res)=>res.json(db.prepare('SELECT * FROM equipment ORDER BY name').all().map(e=>({...e,checklist:JSON.parse(e.checklist)}))));
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS equipment_maintenance (
+    id INTEGER PRIMARY KEY,
+    equipment_id INTEGER NOT NULL REFERENCES equipment(id),
+    description TEXT NOT NULL,
+    reported_by INTEGER NOT NULL REFERENCES users(id),
+    reported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    completed_by INTEGER REFERENCES users(id),
+    completed_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS equipment_maintenance_machine
+    ON equipment_maintenance(equipment_id, completed_at);
+`);
+
+app.get('/api/equipment-maintenance', auth, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json(db.prepare(`
+    SELECT e.id, e.name, e.category, COUNT(t.id) AS open_count
+    FROM equipment e
+    LEFT JOIN equipment_maintenance t ON t.equipment_id = e.id AND t.completed_at IS NULL
+    GROUP BY e.id ORDER BY e.name COLLATE NOCASE
+  `).all());
+});
+
+app.get('/api/equipment-maintenance/:machineId', auth, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const machine = db.prepare('SELECT id, name FROM equipment WHERE id = ?').get(req.params.machineId);
+  if (!machine) return res.status(404).json({error: 'Equipment not found'});
+  const tasks = db.prepare(`
+    SELECT t.id, t.description, t.reported_at, reporter.name AS reporter,
+           t.completed_at, completer.name AS completer
+    FROM equipment_maintenance t
+    JOIN users reporter ON reporter.id = t.reported_by
+    LEFT JOIN users completer ON completer.id = t.completed_by
+    WHERE t.equipment_id = ?
+    ORDER BY t.completed_at IS NOT NULL, t.completed_at DESC, t.id DESC
+  `).all(machine.id);
+  res.json({machine, tasks});
+});
+
+app.post('/api/equipment-maintenance/:machineId', auth, offlineOnce, (req, res) => {
+  const machine = db.prepare('SELECT id FROM equipment WHERE id = ?').get(req.params.machineId);
+  if (!machine) return res.status(404).json({error: 'Equipment not found'});
+  const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+  if (!description || description.length > 500) {
+    return res.status(400).json({error: 'Enter a repair item of up to 500 characters'});
+  }
+  const result = db.prepare(`
+    INSERT INTO equipment_maintenance(equipment_id, description, reported_by) VALUES (?, ?, ?)
+  `).run(machine.id, description, req.user.id);
+  res.status(201).json({id: result.lastInsertRowid});
+});
+
+app.put('/api/equipment-maintenance/:machineId/:taskId/complete', auth, (req, res) => {
+  const task = db.prepare('SELECT id FROM equipment_maintenance WHERE id = ? AND equipment_id = ?')
+    .get(req.params.taskId, req.params.machineId);
+  if (!task) return res.status(404).json({error: 'Repair item not found'});
+  db.prepare(`
+    UPDATE equipment_maintenance SET completed_by = ?, completed_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND completed_at IS NULL
+  `).run(req.user.id, task.id);
+  res.json({ok: true});
+});
+
 const extraPrestartChecks=['Pins & bushes','Cab and unit clean and tidy'];
 function ensurePrestartChecks(items){return [...items,...extraPrestartChecks.filter(x=>!items.some(y=>String(y).trim().toLowerCase()===x.toLowerCase()))]}
 db.transaction(()=>{for(const e of db.prepare('SELECT id,checklist FROM equipment').all()){let old=JSON.parse(e.checklist),next=ensurePrestartChecks(old);if(next.length!==old.length)db.prepare('UPDATE equipment SET checklist=? WHERE id=?').run(JSON.stringify(next),e.id)}})();
