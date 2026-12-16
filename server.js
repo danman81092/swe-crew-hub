@@ -98,6 +98,10 @@ db.exec(`
     completed_by INTEGER REFERENCES users(id),
     completed_at TEXT
   );
+  CREATE TABLE IF NOT EXISTS equipment_maintenance_photos (
+    task_id INTEGER PRIMARY KEY REFERENCES equipment_maintenance(id) ON DELETE CASCADE,
+    photo TEXT NOT NULL
+  );
   CREATE INDEX IF NOT EXISTS equipment_maintenance_machine
     ON equipment_maintenance(equipment_id, completed_at);
 `);
@@ -142,7 +146,8 @@ app.get('/api/equipment-maintenance/:machineId', auth, (req, res) => {
   if (!machine) return res.status(404).json({error: 'Equipment not found'});
   const tasks = db.prepare(`
     SELECT t.id, t.description, t.reported_at, reporter.name AS reporter,
-           t.completed_at, completer.name AS completer
+           t.completed_at, completer.name AS completer,
+           EXISTS(SELECT 1 FROM equipment_maintenance_photos p WHERE p.task_id = t.id) AS has_photo
     FROM equipment_maintenance t
     JOIN users reporter ON reporter.id = t.reported_by
     LEFT JOIN users completer ON completer.id = t.completed_by
@@ -159,10 +164,32 @@ app.post('/api/equipment-maintenance/:machineId', auth, offlineOnce, (req, res) 
   if (!description || description.length > 500) {
     return res.status(400).json({error: 'Enter a repair item of up to 500 characters'});
   }
-  const result = db.prepare(`
-    INSERT INTO equipment_maintenance(equipment_id, description, reported_by) VALUES (?, ?, ?)
-  `).run(machine.id, description, req.user.id);
-  res.status(201).json({id: result.lastInsertRowid});
+  const {photo} = req.body;
+  if (photo !== undefined && !validEquipmentPhoto(photo)) {
+    return res.status(400).json({error: 'Choose a valid repair photo'});
+  }
+  const id = db.transaction(() => {
+    const result = db.prepare(`
+      INSERT INTO equipment_maintenance(equipment_id, description, reported_by) VALUES (?, ?, ?)
+    `).run(machine.id, description, req.user.id);
+    if (photo) {
+      db.prepare('INSERT INTO equipment_maintenance_photos(task_id, photo) VALUES (?, ?)')
+        .run(result.lastInsertRowid, photo);
+    }
+    return result.lastInsertRowid;
+  })();
+  res.status(201).json({id});
+});
+
+app.get('/api/equipment-maintenance/:machineId/:taskId/photo', auth, (req, res) => {
+  const row = db.prepare(`
+    SELECT p.photo FROM equipment_maintenance_photos p
+    JOIN equipment_maintenance t ON t.id = p.task_id
+    WHERE t.equipment_id = ? AND t.id = ?
+  `).get(req.params.machineId, req.params.taskId);
+  res.set('Cache-Control', 'no-store');
+  if (!row) return res.sendStatus(404);
+  res.type('image/jpeg').send(Buffer.from(row.photo.slice('data:image/jpeg;base64,'.length), 'base64'));
 });
 
 app.put('/api/equipment-maintenance/:machineId/:taskId/complete', auth, (req, res) => {
