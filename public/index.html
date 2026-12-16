@@ -927,13 +927,19 @@ async function maintenancePage(machineId, draft = {}) {
     if (!machineId) {
       const fleet = await api('/equipment-maintenance');
       if (!panel.isConnected) return;
-      panel.innerHTML = `<h2>Equipment Maintenance</h2>
-        ${me.role === 'manager' ? '<button type="button" onclick="addPlant(true)">Add equipment</button>' : ''}
-        ${fleet.map(machine => `<button type="button" class="alt maintenance-machine" data-machine="${machine.id}">
+      const active = fleet.filter(machine => !machine.archived);
+      const archived = fleet.filter(machine => machine.archived);
+      const machineButton = machine => `<button type="button" class="alt maintenance-machine" data-machine="${machine.id}">
           ${machine.has_photo ? `<img class="maintenance-thumbnail" loading="lazy" src="/api/equipment/${machine.id}/photo" alt="">` : ''}
           <span><strong>${esc(machine.name)}</strong><small>${esc(machine.category)}</small></span>
           <span class="pill">${machine.open_count} open</span>
-        </button>`).join('') || '<p>No machines in the equipment register yet.</p>'}`;
+        </button>`;
+      panel.innerHTML = `<h2>Equipment Maintenance</h2>
+        ${me.role === 'manager' ? '<button type="button" onclick="addPlant(true)">Add equipment</button>' : ''}
+        ${active.map(machineButton).join('') || '<p>No equipment in the maintenance list.</p>'}
+        ${archived.length ? `<details><summary>Removed equipment (${archived.length})</summary>
+          ${archived.map(machineButton).join('')}
+        </details>` : ''}`;
       panel.querySelectorAll('[data-machine]').forEach(button => {
         button.onclick = () => go('maintenance', Number(button.dataset.machine));
       });
@@ -954,6 +960,7 @@ async function maintenancePage(machineId, draft = {}) {
     panel.innerHTML = `<button type="button" class="alt" onclick="go('maintenance')">← Equipment Maintenance</button>
       <h2>${esc(machine.name)}</h2>
       <p>${esc(machine.category)}</p>
+      ${machine.archived ? '<p>Removed from the maintenance list</p>' : ''}
       ${machine.has_photo ? `<img class="maintenance-equipment-photo" src="/api/equipment/${machine.id}/photo" alt="${esc(machine.name)}">` : ''}
       ${me.role === 'manager' ? `<details>
         <summary>Edit equipment details</summary>
@@ -967,7 +974,8 @@ async function maintenancePage(machineId, draft = {}) {
           ${machine.has_photo ? '<label class="maintenance-task"><input type="checkbox" name="remove_photo"> Remove current photo</label>' : ''}
           <button type="submit">Save equipment details</button>
         </form>
-      </details>` : ''}
+      </details>
+      <button type="button" class="alt" id="maintenance-archive">${machine.archived ? 'Restore to maintenance list' : 'Remove from maintenance list'}</button>` : ''}
       <form id="maintenance-add">
         <label for="maintenance-description">What needs fixing?</label>
         <input id="maintenance-description" name="description" maxlength="500" required>
@@ -1040,6 +1048,23 @@ async function maintenancePage(machineId, draft = {}) {
     };
     const editForm = $('#maintenance-edit-machine');
     if (editForm) {
+      const archiveButton = $('#maintenance-archive');
+      archiveButton.onclick = async () => {
+        if (saving || photoLoading) return;
+        const archived = !machine.archived;
+        if (archived && !confirm('Remove ' + machine.name + ' from the maintenance list? Management can still see its repairs and photos under Removed equipment.')) return;
+        saving = true;
+        archiveButton.disabled = true;
+        try {
+          await api('/equipment-maintenance/' + machineId + '/archive', {
+            method: 'PUT',
+            body: JSON.stringify({archived})
+          });
+          notify(archived ? 'Equipment removed from maintenance list' : 'Equipment restored to maintenance list');
+          if (panel.isConnected) await maintenancePage();
+        } catch (error) { notify(error.message, true); }
+        finally { saving = false; archiveButton.disabled = false; }
+      };
       editForm.elements.name.value = machine.name;
       editForm.elements.category.value = machine.category;
       editForm.onsubmit = async event => {
