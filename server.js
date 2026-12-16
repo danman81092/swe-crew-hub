@@ -9,6 +9,7 @@ import helmet from 'helmet';
 import {rateLimit} from 'express-rate-limit';
 import path from 'node:path';
 import fs from 'node:fs';
+import { createServiceHistoryPdf, serviceHistoryFilename } from './service-history-pdf.js';
 const app=express(), PORT=process.env.PORT||3000;
 fs.mkdirSync(process.env.DATA_DIR||'./data',{recursive:true});
 const db=new Database(path.join(process.env.DATA_DIR||'./data','swe.sqlite'));
@@ -133,7 +134,12 @@ app.post('/api/qualifications',auth,(req,res)=>{try{if(req.user.role!=='employee
 
 
 db.exec("CREATE TABLE IF NOT EXISTS equipment(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE,category TEXT NOT NULL,checklist TEXT NOT NULL,service_interval REAL NOT NULL,last_service REAL NOT NULL,current_hours REAL NOT NULL); CREATE TABLE IF NOT EXISTS prestarts(id INTEGER PRIMARY KEY,equipment_id INTEGER NOT NULL,user_id INTEGER NOT NULL,hours REAL NOT NULL,checks TEXT NOT NULL,notes TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(equipment_id) REFERENCES equipment(id)); CREATE TABLE IF NOT EXISTS plant_services(id INTEGER PRIMARY KEY,equipment_id INTEGER NOT NULL,hours REAL NOT NULL,notes TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP)");
-for(const [table,cols] of Object.entries({equipment:{next_hours:'REAL',next_kms:'REAL',next_date:'TEXT',current_kms:'REAL'},prestarts:{kms:'REAL',photo:'TEXT',signature:'TEXT'},plant_services:{kms:'REAL',service_date:'TEXT',service_type:'TEXT',service_checklist:'TEXT',recorded_by:'INTEGER',performed_by:'TEXT',hours_entered:'INTEGER',next_hours:'REAL',next_kms:'REAL',next_date:'TEXT'}})){let existing=db.prepare('PRAGMA table_info('+table+')').all().map(c=>c.name);for(let [col,type] of Object.entries(cols))if(!existing.includes(col)){db.exec('ALTER TABLE '+table+' ADD COLUMN '+col+' '+type);if(table==='equipment'&&col==='next_hours')db.exec('UPDATE equipment SET next_hours=last_service+service_interval WHERE service_interval>0')}}
+for(const [table,cols] of Object.entries({equipment:{next_hours:'REAL',next_kms:'REAL',next_date:'TEXT',current_kms:'REAL'},prestarts:{kms:'REAL',photo:'TEXT',signature:'TEXT'},plant_services:{kms:'REAL',service_date:'TEXT',service_type:'TEXT',service_checklist:'TEXT',recorded_by:'INTEGER',performed_by:'TEXT',hours_entered:'INTEGER',historical:'INTEGER',next_hours:'REAL',next_kms:'REAL',next_date:'TEXT'}})){let existing=db.prepare('PRAGMA table_info('+table+')').all().map(c=>c.name);for(let [col,type] of Object.entries(cols))if(!existing.includes(col)){db.exec('ALTER TABLE '+table+' ADD COLUMN '+col+' '+type);if(table==='equipment'&&col==='next_hours')db.exec('UPDATE equipment SET next_hours=last_service+service_interval WHERE service_interval>0')}}
+db.exec(`CREATE TABLE IF NOT EXISTS plant_service_documents(
+  service_id INTEGER PRIMARY KEY REFERENCES plant_services(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL,
+  pdf BLOB NOT NULL
+)`);
 // Service checklists are distinct from daily pre-start inspections.
 const serviceChecklistItems=[
   'Engine oil changed','Engine oil filter replaced','Fuel filter replaced',
@@ -151,7 +157,7 @@ function serviceDate(value){
 }
 function serviceRows(equipmentId=null){
   const where=equipmentId==null?'':' WHERE s.equipment_id=?';
-  const sql='SELECT s.*,u.name AS recorder FROM plant_services s LEFT JOIN users u ON u.id=s.recorded_by'+where+' ORDER BY coalesce(s.service_date,substr(s.created_at,1,10)) DESC,s.id DESC';
+  const sql='SELECT s.*,u.name AS recorder,EXISTS(SELECT 1 FROM plant_service_documents d WHERE d.service_id=s.id) AS has_document FROM plant_services s LEFT JOIN users u ON u.id=s.recorded_by'+where+' ORDER BY coalesce(s.service_date,substr(s.created_at,1,10)) DESC,s.id DESC';
   const query=db.prepare(sql);
   const rows=equipmentId==null?query.all():query.all(equipmentId);
   return rows.map(row=>({...row,service_checklist:row.service_checklist?JSON.parse(row.service_checklist):[]}));
@@ -309,14 +315,44 @@ app.put('/api/equipment/:id', auth, manager, (req, res) => {
 app.put('/api/equipment/:id/targets',auth,offlineOnce,(req,res)=>{try{let x=db.prepare('UPDATE equipment SET next_hours=?,next_kms=?,next_date=? WHERE id=?').run(...targets(req.body),+req.params.id);if(!x.changes)throw Error('Equipment not found');res.json({ok:true})}catch(e){fail(res,e)}});
 app.get('/api/prestarts',auth,(req,res)=>{let rows=req.user.role==='manager'?db.prepare('SELECT p.*,u.name employee,e.name equipment FROM prestarts p JOIN users u ON u.id=p.user_id JOIN equipment e ON e.id=p.equipment_id ORDER BY p.id DESC').all():db.prepare('SELECT p.*,u.name employee,e.name equipment FROM prestarts p JOIN users u ON u.id=p.user_id JOIN equipment e ON e.id=p.equipment_id WHERE p.user_id=? ORDER BY p.id DESC').all(req.user.id);res.json(rows.map(p=>({...p,checks:JSON.parse(p.checks)})))});
 app.post('/api/prestarts',auth,offlineOnce,(req,res)=>{try{let {project_id,equipment_id,hours,checks,notes,confirmed}=req.body,e=db.prepare('SELECT * FROM equipment WHERE id=?').get(equipment_id);let {photo,signature}=req.body;if(!safetyProject(project_id))throw Error('Select client and project');if(typeof photo!=='string'||photo.length>400000||!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(photo))throw Error('Equipment photo required');if(typeof signature!=='string'||signature.length>2000000||!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(signature))throw Error('Employee signature required');let kms=optionalMeter(req.body.kms);hours=optionalMeter(hours)??e?.current_hours;if(!e||!Number.isFinite(hours)||hours<e.current_hours||(kms!==null&&kms<(e.current_kms??0))||confirmed!==true)throw Error('Check meter reading and confirm inspection');let list=JSON.parse(e.checklist);if(!Array.isArray(checks)||checks.length!==list.length||checks.some((c,i)=>c.item!==list[i]||!['pass','fail','na'].includes(c.result)))throw Error('Complete every inspection item');if(checks.some(c=>c.result==='fail')&&!String(notes||'').trim())throw Error('Describe reported defects');db.transaction(()=>{db.prepare('INSERT INTO prestarts(equipment_id,user_id,hours,checks,notes,kms,photo,signature,project_id) VALUES (?,?,?,?,?,?,?,?,?)').run(e.id,req.user.id,hours,JSON.stringify(checks),String(notes||''),kms,photo,signature,project_id);db.prepare('UPDATE equipment SET current_hours=?,current_kms=coalesce(?,current_kms) WHERE id=?').run(hours,kms,e.id)})();res.json({ok:true})}catch(e){fail(res,e)}});
+// Export is deliberately manager-only; crew can still view ordinary service history.
+app.get('/api/equipment/:id/service-history/pdf',auth,manager,async(req,res)=>{
+  try{
+    const machine=db.prepare('SELECT id,name,category,next_hours,next_kms,next_date FROM equipment WHERE id=?').get(req.params.id);
+    if(!machine)return res.status(404).json({error:'Equipment not found'});
+    let logo=null;
+    try{logo=fs.readFileSync(path.join('public','logo.jpg'))}catch{}
+    const bytes=await createServiceHistoryPdf(machine,serviceRows(machine.id),logo);
+    res.set('Cache-Control','no-store');
+    res.type('application/pdf').set('Content-Disposition',(req.query.download==='1'?'attachment':'inline')+'; filename="'+serviceHistoryFilename(machine)+'"').send(Buffer.from(bytes));
+  }catch(error){console.error('Service history PDF generation failed',error.message);res.status(500).json({error:'Could not generate the service history PDF'})}
+});
+app.get('/api/equipment/:id/service-records/:serviceId/document',auth,manager,(req,res)=>{
+  const row=db.prepare('SELECT d.filename,d.pdf FROM plant_service_documents d JOIN plant_services s ON s.id=d.service_id WHERE s.equipment_id=? AND s.id=?').get(req.params.id,req.params.serviceId);
+  if(!row)return res.status(404).json({error:'Service document not found'});
+  res.set('Cache-Control','no-store');
+  res.type('application/pdf').attachment(row.filename).send(row.pdf);
+});
 app.get('/api/plant-services',auth,manager,(req,res)=>res.json(serviceRows()));
 app.post('/api/plant-services',auth,offlineOnce,(req,res)=>{
   try{
     const b=req.body||{};
+    const historical=b.historical===true;
+    if((historical||b.document)&&req.user.role!=='manager')return res.status(403).json({error:'Management access required to add previous service records'});
+    if(b.document&&!historical)throw Error('Attach previous service documents using Add previous service');
+    const document=b.document;
+    let pdf=null,filename=null;
+    if(document){
+      if(typeof document.filename!=='string'||document.filename.length>200||!validFormPdf(document.pdf))throw Error('Choose a valid PDF under 3 MB');
+      pdf=Buffer.from(document.pdf,'base64');
+      if(pdf.length>3000000||pdf.subarray(0,5).toString()!=='%PDF-')throw Error('Choose a valid PDF under 3 MB');
+      filename=document.filename.replace(/[^a-zA-Z0-9 ._()-]/g,'-').slice(0,195);
+      if(!/\.pdf$/i.test(filename))filename+='.pdf';
+    }
     const e=db.prepare('SELECT * FROM equipment WHERE id=?').get(b.equipment_id);
     if(!e)return res.status(404).json({error:'Equipment not found'});
     const actualHours=optionalMeter(b.hours),kms=optionalMeter(b.kms);
-    const date=serviceDate(b.service_date||new Date().toLocaleDateString('en-CA',{timeZone:'Australia/Melbourne'}));
+    const date=serviceDate(historical?b.service_date:b.service_date||new Date().toLocaleDateString('en-CA',{timeZone:'Australia/Melbourne'}));
     if(date>new Date().toLocaleDateString('en-CA',{timeZone:'Australia/Melbourne'}))throw Error('Service date cannot be in the future');
     const name=typeof b.service_type==='string'?b.service_type.trim():'Service';
     const notes=typeof b.notes==='string'?b.notes.trim():'';
@@ -325,10 +361,11 @@ app.post('/api/plant-services',auth,offlineOnce,(req,res)=>{
     const checklist=b.service_checklist??[];
     if(!Array.isArray(checklist)||checklist.length>serviceChecklistItems.length||
        checklist.some(item=>!serviceChecklistItems.includes(item))||new Set(checklist).size!==checklist.length)throw Error('Invalid service checklist');
-    if(!checklist.length&&!notes)throw Error('Tick the work completed or enter service notes');
+    if(!checklist.length&&!notes&&!pdf)throw Error('Tick the work completed, enter service notes or attach a previous service record');
     const next=targets(b);
     if(next[2])serviceDate(next[2]);
     const hasNewDue=next.some(value=>value!==null);
+    if(historical&&hasNewDue)throw Error('Previous records do not change the current service schedule');
     if(next[0]!==null&&actualHours!==null&&next[0]<actualHours)throw Error('Next service hours cannot be below serviced hours');
     if(next[1]!==null&&kms!==null&&next[1]<kms)throw Error('Next service kilometres cannot be below serviced kilometres');
     if(next[2]&&next[2]<date)throw Error('Next service date cannot be before the service date');
@@ -336,11 +373,12 @@ app.post('/api/plant-services',auth,offlineOnce,(req,res)=>{
       const latest=db.prepare('SELECT max(coalesce(service_date,substr(created_at,1,10))) AS date FROM plant_services WHERE equipment_id=?').get(e.id).date;
       if(hasNewDue&&latest&&date<latest)throw Error('For an older service, leave next service fields blank and edit the current schedule separately');
       const due=[next[0]??e.next_hours,next[1]??e.next_kms,next[2]??e.next_date];
-      const historyDue=latest&&date<latest?[null,null,null]:due;
-      const id=db.prepare(`INSERT INTO plant_services(equipment_id,hours,notes,kms,service_date,service_type,service_checklist,recorded_by,performed_by,hours_entered,next_hours,next_kms,next_date)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(e.id,actualHours??e.current_hours,notes,kms,date,name,JSON.stringify(checklist),req.user.id,performedBy,actualHours===null?0:1,...historyDue).lastInsertRowid;
+      const historyDue=historical||latest&&date<latest?[null,null,null]:due;
+      const id=db.prepare(`INSERT INTO plant_services(equipment_id,hours,notes,kms,service_date,service_type,service_checklist,recorded_by,performed_by,hours_entered,historical,next_hours,next_kms,next_date)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(e.id,actualHours??e.current_hours,notes,kms,date,name,JSON.stringify(checklist),req.user.id,performedBy,actualHours===null?0:1,historical?1:0,...historyDue).lastInsertRowid;
+      if(pdf)db.prepare('INSERT INTO plant_service_documents(service_id,filename,pdf) VALUES (?,?,?)').run(id,filename,pdf);
       // Historical services must not rewind a machine's meter readings or current schedule.
-      db.prepare(`UPDATE equipment SET last_service=max(last_service,coalesce(?,last_service)),
+      if(!historical)db.prepare(`UPDATE equipment SET last_service=max(last_service,coalesce(?,last_service)),
         current_hours=max(current_hours,coalesce(?,current_hours)),
         current_kms=CASE WHEN ? IS NULL THEN current_kms ELSE max(coalesce(current_kms,0),?) END,
         next_hours=?,next_kms=?,next_date=? WHERE id=?`).run(actualHours,actualHours,kms,kms,...due,e.id);
