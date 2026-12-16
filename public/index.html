@@ -111,6 +111,12 @@ button:focus-visible{outline:2px solid #3faeff;outline-offset:2px}
 .maintenance-thumbnail{width:56px;height:48px;object-fit:cover;border-radius:6px;flex-shrink:0}
 .maintenance-equipment-photo{display:block;width:min(100%,420px);max-height:300px;object-fit:contain;margin:12px 0}
 .maintenance-task{min-height:48px;overflow-wrap:anywhere}
+/* Repair descriptions should be easy to scan on a phone. */
+#maintenance-panel .maintenance-task > span{min-width:0;flex:1}
+#maintenance-panel .maintenance-task strong{display:block;font-size:1.1rem;line-height:1.4;font-weight:750;color:#edf6ff}
+:root:not([data-theme="dark"]) #maintenance-panel .maintenance-task strong{color:#14253a}
+#maintenance-panel .maintenance-task small{font-size:.75rem;line-height:1.4;font-weight:500}
+
 .maintenance-task input[type=checkbox]{width:24px;height:24px;min-height:0;flex:0 0 24px;margin:0}
 #maintenance-panel summary{cursor:pointer;padding:12px 0}
 #screen .docket-invalid,#docket-line-editor .docket-invalid{border:2px solid #c62828!important;background:#fff1f2!important;color:#14253a!important;outline-color:#c62828!important}
