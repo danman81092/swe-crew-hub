@@ -133,9 +133,31 @@ app.post('/api/qualifications',auth,(req,res)=>{try{if(req.user.role!=='employee
 
 
 db.exec("CREATE TABLE IF NOT EXISTS equipment(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE,category TEXT NOT NULL,checklist TEXT NOT NULL,service_interval REAL NOT NULL,last_service REAL NOT NULL,current_hours REAL NOT NULL); CREATE TABLE IF NOT EXISTS prestarts(id INTEGER PRIMARY KEY,equipment_id INTEGER NOT NULL,user_id INTEGER NOT NULL,hours REAL NOT NULL,checks TEXT NOT NULL,notes TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(equipment_id) REFERENCES equipment(id)); CREATE TABLE IF NOT EXISTS plant_services(id INTEGER PRIMARY KEY,equipment_id INTEGER NOT NULL,hours REAL NOT NULL,notes TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP)");
-for(const [table,cols] of Object.entries({equipment:{next_hours:'REAL',next_kms:'REAL',next_date:'TEXT',current_kms:'REAL'},prestarts:{kms:'REAL',photo:'TEXT',signature:'TEXT'},plant_services:{kms:'REAL',service_date:'TEXT'}})){let existing=db.prepare('PRAGMA table_info('+table+')').all().map(c=>c.name);for(let [col,type] of Object.entries(cols))if(!existing.includes(col)){db.exec('ALTER TABLE '+table+' ADD COLUMN '+col+' '+type);if(col==='next_hours')db.exec('UPDATE equipment SET next_hours=last_service+service_interval WHERE service_interval>0')}}
+for(const [table,cols] of Object.entries({equipment:{next_hours:'REAL',next_kms:'REAL',next_date:'TEXT',current_kms:'REAL'},prestarts:{kms:'REAL',photo:'TEXT',signature:'TEXT'},plant_services:{kms:'REAL',service_date:'TEXT',service_type:'TEXT',service_checklist:'TEXT',recorded_by:'INTEGER',performed_by:'TEXT',hours_entered:'INTEGER',next_hours:'REAL',next_kms:'REAL',next_date:'TEXT'}})){let existing=db.prepare('PRAGMA table_info('+table+')').all().map(c=>c.name);for(let [col,type] of Object.entries(cols))if(!existing.includes(col)){db.exec('ALTER TABLE '+table+' ADD COLUMN '+col+' '+type);if(table==='equipment'&&col==='next_hours')db.exec('UPDATE equipment SET next_hours=last_service+service_interval WHERE service_interval>0')}}
+// Service checklists are distinct from daily pre-start inspections.
+const serviceChecklistItems=[
+  'Engine oil changed','Engine oil filter replaced','Fuel filter replaced',
+  'Air filter serviced','Hydraulic oil serviced','Hydraulic filter replaced',
+  'Transmission / drivetrain oil serviced','Differential / final drive oil serviced',
+  'Coolant checked / serviced','Grease points lubricated',
+  'Belts and hoses checked','Leaks checked','Tyres / tracks checked',
+  'Brakes and steering checked','Service indicator reset (where applicable)'
+];
+function serviceDate(value){
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))throw Error('Enter a valid service date');
+  const parsed=new Date(value+'T00:00:00Z');
+  if(!Number.isFinite(+parsed)||parsed.toISOString().slice(0,10)!==value)throw Error('Enter a valid service date');
+  return value;
+}
+function serviceRows(equipmentId=null){
+  const where=equipmentId==null?'':' WHERE s.equipment_id=?';
+  const sql='SELECT s.*,u.name AS recorder FROM plant_services s LEFT JOIN users u ON u.id=s.recorded_by'+where+' ORDER BY coalesce(s.service_date,substr(s.created_at,1,10)) DESC,s.id DESC';
+  const query=db.prepare(sql);
+  const rows=equipmentId==null?query.all():query.all(equipmentId);
+  return rows.map(row=>({...row,service_checklist:row.service_checklist?JSON.parse(row.service_checklist):[]}));
+}
 function optionalMeter(v){if(v==null||v==='')return null;let n=Number(v);if(!Number.isFinite(n)||n<0)throw Error('Invalid meter');return n}
-function targets(b){let date=b.next_date||null;if(date&&(!/^\d{4}-\d{2}-\d{2}$/.test(date)||isNaN(Date.parse(date))))throw Error('Invalid date');return [optionalMeter(b.next_hours),optionalMeter(b.next_kms),date]}
+function targets(b){let date=b.next_date||null;if(date)serviceDate(date);return [optionalMeter(b.next_hours),optionalMeter(b.next_kms),date]}
 app.get('/api/equipment',auth,(req,res)=>res.json(db.prepare('SELECT * FROM equipment ORDER BY name').all().map(e=>({...e,checklist:JSON.parse(e.checklist)}))));
 
 db.exec(`
@@ -193,7 +215,8 @@ app.get('/api/equipment-maintenance', auth, (req, res) => {
 app.get('/api/equipment-maintenance/:machineId', auth, (req, res) => {
   res.set('Cache-Control', 'no-store');
   const machine = db.prepare(`
-    SELECT e.id, e.name, e.category,
+    SELECT e.id, e.name, e.category, e.current_hours, e.current_kms,
+           e.next_hours, e.next_kms, e.next_date,
            EXISTS(SELECT 1 FROM equipment_photos p WHERE p.equipment_id = e.id) AS has_photo
     FROM equipment e WHERE e.id = ?
   `).get(req.params.machineId);
@@ -208,7 +231,7 @@ app.get('/api/equipment-maintenance/:machineId', auth, (req, res) => {
     WHERE t.equipment_id = ?
     ORDER BY t.completed_at IS NOT NULL, t.completed_at DESC, t.id DESC
   `).all(machine.id);
-  res.json({machine, tasks});
+  res.json({machine, tasks, services:serviceRows(machine.id), serviceChecklist:serviceChecklistItems});
 });
 
 app.post('/api/equipment-maintenance/:machineId', auth, offlineOnce, (req, res) => {
@@ -283,11 +306,49 @@ app.put('/api/equipment/:id', auth, manager, (req, res) => {
   })();
   res.json({ok: true});
 });
-app.put('/api/equipment/:id/targets',auth,manager,(req,res)=>{try{let x=db.prepare('UPDATE equipment SET next_hours=?,next_kms=?,next_date=? WHERE id=?').run(...targets(req.body),+req.params.id);if(!x.changes)throw Error('Equipment not found');res.json({ok:true})}catch(e){fail(res,e)}});
+app.put('/api/equipment/:id/targets',auth,offlineOnce,(req,res)=>{try{let x=db.prepare('UPDATE equipment SET next_hours=?,next_kms=?,next_date=? WHERE id=?').run(...targets(req.body),+req.params.id);if(!x.changes)throw Error('Equipment not found');res.json({ok:true})}catch(e){fail(res,e)}});
 app.get('/api/prestarts',auth,(req,res)=>{let rows=req.user.role==='manager'?db.prepare('SELECT p.*,u.name employee,e.name equipment FROM prestarts p JOIN users u ON u.id=p.user_id JOIN equipment e ON e.id=p.equipment_id ORDER BY p.id DESC').all():db.prepare('SELECT p.*,u.name employee,e.name equipment FROM prestarts p JOIN users u ON u.id=p.user_id JOIN equipment e ON e.id=p.equipment_id WHERE p.user_id=? ORDER BY p.id DESC').all(req.user.id);res.json(rows.map(p=>({...p,checks:JSON.parse(p.checks)})))});
 app.post('/api/prestarts',auth,offlineOnce,(req,res)=>{try{let {project_id,equipment_id,hours,checks,notes,confirmed}=req.body,e=db.prepare('SELECT * FROM equipment WHERE id=?').get(equipment_id);let {photo,signature}=req.body;if(!safetyProject(project_id))throw Error('Select client and project');if(typeof photo!=='string'||photo.length>400000||!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(photo))throw Error('Equipment photo required');if(typeof signature!=='string'||signature.length>2000000||!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(signature))throw Error('Employee signature required');let kms=optionalMeter(req.body.kms);hours=optionalMeter(hours)??e?.current_hours;if(!e||!Number.isFinite(hours)||hours<e.current_hours||(kms!==null&&kms<(e.current_kms??0))||confirmed!==true)throw Error('Check meter reading and confirm inspection');let list=JSON.parse(e.checklist);if(!Array.isArray(checks)||checks.length!==list.length||checks.some((c,i)=>c.item!==list[i]||!['pass','fail','na'].includes(c.result)))throw Error('Complete every inspection item');if(checks.some(c=>c.result==='fail')&&!String(notes||'').trim())throw Error('Describe reported defects');db.transaction(()=>{db.prepare('INSERT INTO prestarts(equipment_id,user_id,hours,checks,notes,kms,photo,signature,project_id) VALUES (?,?,?,?,?,?,?,?,?)').run(e.id,req.user.id,hours,JSON.stringify(checks),String(notes||''),kms,photo,signature,project_id);db.prepare('UPDATE equipment SET current_hours=?,current_kms=coalesce(?,current_kms) WHERE id=?').run(hours,kms,e.id)})();res.json({ok:true})}catch(e){fail(res,e)}});
-app.get('/api/plant-services',auth,manager,(req,res)=>res.json(db.prepare('SELECT * FROM plant_services ORDER BY id DESC').all()));
-app.post('/api/plant-services',auth,manager,(req,res)=>{try{let {equipment_id,hours,notes}=req.body,e=db.prepare('SELECT * FROM equipment WHERE id=?').get(equipment_id);let kms=optionalMeter(req.body.kms);hours=optionalMeter(hours)??e?.current_hours;if(!e||!Number.isFinite(hours)||hours<e.last_service||!String(notes||'').trim())throw Error('Enter valid service hours and details');db.transaction(()=>{db.prepare('INSERT INTO plant_services(equipment_id,hours,notes,kms,service_date) VALUES (?,?,?,?,?)').run(e.id,hours,String(notes),kms,req.body.service_date||new Date().toISOString().slice(0,10));db.prepare('UPDATE equipment SET last_service=?,current_hours=max(current_hours,?),current_kms=coalesce(?,current_kms),next_hours=?,next_kms=?,next_date=? WHERE id=?').run(hours,hours,kms,...targets(req.body),e.id)})();res.json({ok:true})}catch(e){fail(res,e)}});
+app.get('/api/plant-services',auth,manager,(req,res)=>res.json(serviceRows()));
+app.post('/api/plant-services',auth,offlineOnce,(req,res)=>{
+  try{
+    const b=req.body||{};
+    const e=db.prepare('SELECT * FROM equipment WHERE id=?').get(b.equipment_id);
+    if(!e)return res.status(404).json({error:'Equipment not found'});
+    const actualHours=optionalMeter(b.hours),kms=optionalMeter(b.kms);
+    const date=serviceDate(b.service_date||new Date().toLocaleDateString('en-CA',{timeZone:'Australia/Melbourne'}));
+    if(date>new Date().toLocaleDateString('en-CA',{timeZone:'Australia/Melbourne'}))throw Error('Service date cannot be in the future');
+    const name=typeof b.service_type==='string'?b.service_type.trim():'Service';
+    const notes=typeof b.notes==='string'?b.notes.trim():'';
+    const performedBy=typeof b.performed_by==='string'?b.performed_by.trim():'';
+    if(!name||name.length>200||notes.length>5000||performedBy.length>200)throw Error('Enter valid service details');
+    const checklist=b.service_checklist??[];
+    if(!Array.isArray(checklist)||checklist.length>serviceChecklistItems.length||
+       checklist.some(item=>!serviceChecklistItems.includes(item))||new Set(checklist).size!==checklist.length)throw Error('Invalid service checklist');
+    if(!checklist.length&&!notes)throw Error('Tick the work completed or enter service notes');
+    const next=targets(b);
+    if(next[2])serviceDate(next[2]);
+    const hasNewDue=next.some(value=>value!==null);
+    if(next[0]!==null&&actualHours!==null&&next[0]<actualHours)throw Error('Next service hours cannot be below serviced hours');
+    if(next[1]!==null&&kms!==null&&next[1]<kms)throw Error('Next service kilometres cannot be below serviced kilometres');
+    if(next[2]&&next[2]<date)throw Error('Next service date cannot be before the service date');
+    const result=db.transaction(()=>{
+      const latest=db.prepare('SELECT max(coalesce(service_date,substr(created_at,1,10))) AS date FROM plant_services WHERE equipment_id=?').get(e.id).date;
+      if(hasNewDue&&latest&&date<latest)throw Error('For an older service, leave next service fields blank and edit the current schedule separately');
+      const due=[next[0]??e.next_hours,next[1]??e.next_kms,next[2]??e.next_date];
+      const historyDue=latest&&date<latest?[null,null,null]:due;
+      const id=db.prepare(`INSERT INTO plant_services(equipment_id,hours,notes,kms,service_date,service_type,service_checklist,recorded_by,performed_by,hours_entered,next_hours,next_kms,next_date)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(e.id,actualHours??e.current_hours,notes,kms,date,name,JSON.stringify(checklist),req.user.id,performedBy,actualHours===null?0:1,...historyDue).lastInsertRowid;
+      // Historical services must not rewind a machine's meter readings or current schedule.
+      db.prepare(`UPDATE equipment SET last_service=max(last_service,coalesce(?,last_service)),
+        current_hours=max(current_hours,coalesce(?,current_hours)),
+        current_kms=CASE WHEN ? IS NULL THEN current_kms ELSE max(coalesce(current_kms,0),?) END,
+        next_hours=?,next_kms=?,next_date=? WHERE id=?`).run(actualHours,actualHours,kms,kms,...due,e.id);
+      return id;
+    })();
+    res.json({ok:true,id:result});
+  }catch(e){fail(res,e)}
+});
 
 
 db.exec("CREATE TABLE IF NOT EXISTS site_forms(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL,assigned_by INTEGER NOT NULL,title TEXT NOT NULL,job TEXT, instructions TEXT,filename TEXT NOT NULL,pdf TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,completed_at TEXT,response TEXT,signature TEXT,returned_pdf TEXT,FOREIGN KEY(user_id) REFERENCES users(id))");
