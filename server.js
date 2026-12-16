@@ -24,15 +24,69 @@ if(!db.prepare('SELECT 1 FROM users WHERE role=?').get('manager')){let name=proc
 for(const [kind,values] of Object.entries({job:['Fulton Hogan','Walkers Swamp','Dunkeld Pastoral','General / Yard'],machine:['CAT 120M Grader','CAT CS563E Roller','CAT CB22 Roller','Hitachi ZX225','Hitachi ZX135','Skid Steer','Tipper Truck'],material:['Crushed Rock','Topsoil','Sand','Drainage Aggregate','Concrete']}))for(const name of values)db.prepare('INSERT OR IGNORE INTO catalog(kind,name,unit) VALUES (?,?,?)').run(kind,name,kind==='material'?'tonnes':kind==='machine'?'hours':null);
 app.use(helmet({contentSecurityPolicy:false}));app.use(express.json({limit:'10mb'}));app.use(express.static('public'));
 const cookies=req=>Object.fromEntries((req.headers.cookie||'').split(';').filter(Boolean).map(x=>{let i=x.indexOf('=');return [x.slice(0,i).trim(),decodeURIComponent(x.slice(i+1))]}));
-function auth(req,res,next){const token=cookies(req).swe_session;if(!token)return res.status(401).json({error:'Please log in'});const user=db.prepare('SELECT u.id,u.name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1').get(crypto.createHash('sha256').update(token).digest('hex'),Date.now());if(!user)return res.status(401).json({error:'Session expired'});req.user=user;next();}
+const sessionLifetime=7*864e5;
+const sessionCookieOptions={httpOnly:true,sameSite:'strict',secure:process.env.NODE_ENV==='production',path:'/'};
+const sessionHash=token=>crypto.createHash('sha256').update(token).digest('hex');
+function sessionUser(token){
+  if(!token)return null;
+  return db.prepare('SELECT u.id,u.name,u.role,s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1').get(sessionHash(token),Date.now());
+}
+function setSessionCookie(res,name,token,expiresAt){
+  res.cookie(name,token,{...sessionCookieOptions,maxAge:Math.max(0,expiresAt-Date.now())});
+}
+function revokeSession(token){
+  if(token)db.prepare('DELETE FROM sessions WHERE token_hash=?').run(sessionHash(token));
+}
+function auth(req,res,next){
+  const token=cookies(req).swe_session;
+  if(!token)return res.status(401).json({error:'Please log in'});
+  const user=sessionUser(token);
+  if(!user)return res.status(401).json({error:'Session expired'});
+  req.user={id:user.id,name:user.name,role:user.role};
+  next();
+}
 function manager(req,res,next){if(req.user.role!=='manager')return res.status(403).json({error:'Management access required'});next();}
 
 db.exec("CREATE TABLE IF NOT EXISTS offline_receipts(user_id INTEGER NOT NULL,token TEXT NOT NULL,response TEXT NOT NULL,PRIMARY KEY(user_id,token))");
 function offlineOnce(req,res,next){let token=req.get('X-Offline-Token');if(!token)return next();if(!/^[a-f0-9-]{36}$/.test(token))return res.status(400).json({error:'Invalid sync token'});let old=db.prepare('SELECT response FROM offline_receipts WHERE user_id=? AND token=?').get(req.user.id,token);if(old)return res.json(JSON.parse(old.response));let send=res.json.bind(res);res.json=function(data){if(res.statusCode<400)db.prepare('INSERT INTO offline_receipts VALUES (?,?,?)').run(req.user.id,token,JSON.stringify(data));return send(data)};return db.transaction(()=>next())()}
 
 const fail=(res,e)=>res.status(400).json({error:e.message||'Invalid request'});
-app.post('/api/login',rateLimit({windowMs:15*60*1000,limit:12,standardHeaders:'draft-7',legacyHeaders:false}), (req,res)=>{const {name,pin}=req.body||{};if(typeof name!=='string'||!/^\d{4}$/.test(pin||''))return res.status(401).json({error:'Invalid name or PIN'});const u=db.prepare('SELECT * FROM users WHERE name=? COLLATE NOCASE AND active=1').get(name.trim());if(!u||!verify(pin,u.pin_hash))return res.status(401).json({error:'Invalid name or PIN'});const token=crypto.randomBytes(32).toString('hex');db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES (?,?,?)').run(crypto.createHash('sha256').update(token).digest('hex'),u.id,Date.now()+7*864e5);res.cookie('swe_session',token,{httpOnly:true,sameSite:'strict',secure:process.env.NODE_ENV==='production',maxAge:7*864e5,path:'/'}).json({id:u.id,name:u.name,role:u.role});});
-app.post('/api/logout',auth,(req,res)=>{const t=cookies(req).swe_session;db.prepare('DELETE FROM sessions WHERE token_hash=?').run(crypto.createHash('sha256').update(t).digest('hex'));res.clearCookie('swe_session').json({ok:true});});
+app.post('/api/login',rateLimit({windowMs:15*60*1000,limit:12,standardHeaders:'draft-7',legacyHeaders:false}),(req,res)=>{
+  const {name,pin,rememberSwitch}=req.body||{};
+  if(typeof name!=='string'||!/^\d{4}$/.test(pin||''))return res.status(401).json({error:'Invalid name or PIN'});
+  const user=db.prepare('SELECT * FROM users WHERE name=? COLLATE NOCASE AND active=1').get(name.trim());
+  if(!user||!verify(pin,user.pin_hash))return res.status(401).json({error:'Invalid name or PIN'});
+  const {swe_session:currentToken,swe_switch_session:previousToken}=cookies(req);
+  const current=rememberSwitch===true?sessionUser(currentToken):null;
+  const pair=current&&current.id!==user.id&&current.role!==user.role;
+  const token=crypto.randomBytes(32).toString('hex');
+  const expiresAt=Date.now()+sessionLifetime;
+  db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES (?,?,?)').run(sessionHash(token),user.id,expiresAt);
+  if(previousToken!==currentToken)revokeSession(previousToken);
+  if(pair)setSessionCookie(res,'swe_switch_session',currentToken,current.expires_at);
+  else res.clearCookie('swe_switch_session',sessionCookieOptions);
+  setSessionCookie(res,'swe_session',token,expiresAt);
+  res.json({id:user.id,name:user.name,role:user.role});
+});
+app.post('/api/switch-account',auth,(req,res)=>{
+  const {swe_session:currentToken,swe_switch_session:alternateToken}=cookies(req);
+  const current=sessionUser(currentToken);
+  const alternate=sessionUser(alternateToken);
+  if(!current||!alternate||current.id===alternate.id||current.role===alternate.role){
+    res.clearCookie('swe_switch_session',sessionCookieOptions);
+    return res.json({switched:false});
+  }
+  setSessionCookie(res,'swe_session',alternateToken,alternate.expires_at);
+  setSessionCookie(res,'swe_switch_session',currentToken,current.expires_at);
+  res.json({switched:true});
+});
+app.post('/api/logout',(req,res)=>{
+  const {swe_session:currentToken,swe_switch_session:alternateToken}=cookies(req);
+  revokeSession(currentToken);
+  revokeSession(alternateToken);
+  res.clearCookie('swe_session',sessionCookieOptions);
+  res.clearCookie('swe_switch_session',sessionCookieOptions).json({ok:true});
+});
 app.get('/api/me',auth,(req,res)=>res.json(req.user));
 app.post('/api/me/account',auth,rateLimit({windowMs:15*60*1000,limit:10,standardHeaders:'draft-7',legacyHeaders:false}),(req,res)=>{try{let {name,currentPin,newPin}=req.body||{};if(typeof name!=='string'||!name.trim()||name.trim().length>100||typeof currentPin!=='string'||!/^\d{4}$/.test(currentPin))throw Error('Enter a valid name and current PIN');if(newPin!==undefined&&newPin!==''&&(typeof newPin!=='string'||!/^\d{4}$/.test(newPin)))throw Error('New PIN must be four digits');let u=db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);if(!verify(currentPin,u.pin_hash))return res.status(403).json({error:'Current PIN is incorrect'});if(db.prepare('SELECT id FROM users WHERE name=? COLLATE NOCASE AND id<>?').get(name.trim(),u.id))throw Error('That name is already in use');db.transaction(()=>{db.prepare('UPDATE users SET name=?,pin_hash=? WHERE id=?').run(name.trim(),newPin?hashPin(newPin):u.pin_hash,u.id);if(newPin){let token=crypto.createHash('sha256').update(cookies(req).swe_session).digest('hex');db.prepare('DELETE FROM sessions WHERE user_id=? AND token_hash<>?').run(u.id,token)}})();res.json({id:u.id,name:name.trim(),role:u.role})}catch(e){fail(res,e)}});
 
