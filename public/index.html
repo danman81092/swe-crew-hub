@@ -1564,7 +1564,18 @@ async function docket(){
 
 
 let cartageLoads=[];
-function addCartage(){let prev=cartageLoads.at(-1);cartageLoads.push({date:prev?.date||today(),material:prev?.material||'',supplier:prev?.supplier||'',tonnes:'',reference:''});renderCartage()}
+function addCartage(sourceIndex){
+  const source=sourceIndex===undefined?cartageLoads.at(-1):cartageLoads[sourceIndex];
+  const load={date:source?.date||today(),material:source?.material||'',supplier:source?.supplier||'',tonnes:'',reference:''};
+  if(sourceIndex!==undefined&&source){
+    load.quantityUnit=source.quantityUnit;
+    load.rate=source.rate;
+    load.rateUnit=source.rateUnit;
+  }
+  cartageLoads.push(load);
+  renderCartage();
+  $('#load-quantity-'+(cartageLoads.length-1))?.focus();
+}
 function updateCartage(i,k,v){cartageLoads[i][k]=v;cartageTotals()}
 function loadPhotoEditor(l,i){let p=safePhoto(l.photo);return '<label>Weighbridge docket photo (optional)</label>'+(p?'<img style="width:100%;max-width:260px" src="'+p+'" alt="Weighbridge docket"><button type="button" class="alt" onclick="delete cartageLoads['+i+'].photo;renderCartage()">Remove photo</button>':'')+'<div class="actions"><label class="tile" style="min-height:55px;cursor:pointer">📷 Take photo<input type="file" accept="image/*" capture="environment" onchange="addLoadPhoto('+i+',this)" style="display:none"></label><label class="tile" style="min-height:55px;cursor:pointer">Upload photo<input type="file" accept="image/*" onchange="addLoadPhoto('+i+',this)" style="display:none"></label></div>'}
 async function addLoadPhoto(i,input){if(photoBusy)return;let f=input.files?.[0],target=cartageLoads[i],list=cartageLoads;if(!f||!target)return;photoBusy=true;let url;try{if(f.size>30*1024*1024)throw Error('Photo too large');url=URL.createObjectURL(f);let img=new Image();img.src=url;await img.decode();let ratio=Math.min(1,1800/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(img.width*ratio));c.height=Math.max(1,Math.round(img.height*ratio));let ctx=c.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height);ctx.drawImage(img,0,0,c.width,c.height);let q=.85,src=c.toDataURL('image/jpeg',q);while(src.length>400000&&q>.35){q-=.1;src=c.toDataURL('image/jpeg',q)}if(src.length>400000)throw Error('Crop or retake photo');if(list!==cartageLoads||!list.includes(target)||!$('#cartage'))return;let total=list.reduce((n,l)=>n+(l===target?src.length:l.photo?.src?.length||0),0)+docketPhotos.reduce((n,p)=>n+p.src.length,0);if(total>8500000)throw Error('Docket photo limit reached; split loads into another docket');target.photo={src,at:new Date().toISOString()};renderCartage()}catch(e){notify(e.message,true)}finally{if(url)URL.revokeObjectURL(url);photoBusy=false;input.value=''}}
@@ -1604,7 +1615,7 @@ function loadTotalsLabel(loads){
   }
   return [...totals].map(([unit,qty])=>qty.toFixed(2)+' '+unit).join(' · ')||'0.00';
 }
-function renderCartage(){let el=$('#cartage');if(!el)return;el.innerHTML=cartageLoads.map((l,i)=>'<div class="day"><div class="row"><b>Load '+(i+1)+'</b><button class="alt" onclick="cartageLoads.splice('+i+',1);renderCartage()">Remove</button></div>'+[['date','Delivery date','date'],['material','Material','text'],['supplier','Quarry / supplier','text'],['reference','Weighbridge docket no. (optional)','text']].map(([k,label,type])=>'<label>'+label+'</label><input type="'+type+'" '+(type==='number'?'min="0" step="0.01"':'')+' value="'+esc(l[k]||'')+'" oninput="updateCartage('+i+',\''+k+'\',this.value)">').join('')+loadQuantityEditor(l,i)+loadRateEditor(l,i)+loadPhotoEditor(l,i)+'</div>').join('');cartageTotals()}
+function renderCartage(){let el=$('#cartage');if(!el)return;el.innerHTML=cartageLoads.map((l,i)=>'<div class="day"><div class="row"><b>Load '+(i+1)+'</b><button class="alt" onclick="cartageLoads.splice('+i+',1);renderCartage()">Remove</button></div>'+[['date','Delivery date','date'],['material','Material','text'],['supplier','Quarry / supplier','text'],['reference','Weighbridge docket no. (optional)','text']].map(([k,label,type])=>'<label>'+label+'</label><input type="'+type+'" '+(type==='number'?'min="0" step="0.01"':'')+' value="'+esc(l[k]||'')+'" oninput="updateCartage('+i+',\''+k+'\',this.value)">').join('')+loadQuantityEditor(l,i)+loadRateEditor(l,i)+loadPhotoEditor(l,i)+'<button type="button" class="alt" onclick="addCartage('+i+')">+ Add another load</button></div>').join('');cartageTotals()}
 function cartageTotals(){
   if(!$('#loadtotal'))return;
   const good=cartageLoads.filter(load=>loadQuantity(load)>0);
@@ -1616,7 +1627,7 @@ function cartageTotals(){
     if(!groups.has(name))groups.set(name,[]);
     groups.get(name).push(load);
   }
-  $('#loadsummary').innerHTML=[...groups].map(([name,loads])=>'<p>'+esc(name)+' · '+esc(loadTotalsLabel(loads))+'</p>').join('');
+  $('#loadsummary').innerHTML=[...groups].map(([name,loads])=>'<p>'+esc(name)+' · '+loads.length+(loads.length===1?' load':' loads')+' · '+esc(loadTotalsLabel(loads))+'</p>').join('');
 }
 function cartageMaterials(week,strict=false){
   const groups=new Map();
