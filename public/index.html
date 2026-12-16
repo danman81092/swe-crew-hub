@@ -1589,8 +1589,10 @@ function addCartage(sourceIndex){
   const load={date:source?.date||today(),material:source?.material||'',supplier:source?.supplier||'',tonnes:'',reference:''};
   if(sourceIndex!==undefined&&source){
     load.quantityUnit=source.quantityUnit;
-    load.rate=source.rate;
-    load.rateUnit=source.rateUnit;
+    if(me.role==='manager'){
+      load.rate=source.rate;
+      load.rateUnit=source.rateUnit;
+    }
   }
   cartageLoads.push(load);
   renderCartage();
@@ -1624,7 +1626,7 @@ function loadQuantityEditor(load,index){
 }
 function changeLoadQuantityUnit(index,unit){
   cartageLoads[index].quantityUnit=unit;
-  cartageLoads[index].rateUnit=unit;
+  if(me.role==='manager')cartageLoads[index].rateUnit=unit;
   renderCartage();
 }
 function loadTotalsLabel(loads){
@@ -1635,7 +1637,7 @@ function loadTotalsLabel(loads){
   }
   return [...totals].map(([unit,qty])=>qty.toFixed(2)+' '+unit).join(' · ')||'0.00';
 }
-function renderCartage(){let el=$('#cartage');if(!el)return;el.innerHTML=cartageLoads.map((l,i)=>'<div class="day"><div class="row"><b>Load '+(i+1)+'</b><button class="alt" onclick="cartageLoads.splice('+i+',1);renderCartage()">Remove</button></div>'+[['date','Delivery date','date'],['material','Material','text'],['supplier','Quarry / supplier','text'],['reference','Weighbridge docket no. (optional)','text']].map(([k,label,type])=>'<label>'+label+'</label><input type="'+type+'" '+(type==='number'?'min="0" step="0.01"':'')+' value="'+esc(l[k]||'')+'" oninput="updateCartage('+i+',\''+k+'\',this.value)">').join('')+loadQuantityEditor(l,i)+loadRateEditor(l,i)+loadPhotoEditor(l,i)+'<button type="button" class="alt" onclick="addCartage('+i+')">+ Add another load</button></div>').join('');cartageTotals()}
+function renderCartage(){let el=$('#cartage');if(!el)return;el.innerHTML=cartageLoads.map((l,i)=>'<div class="day"><div class="row"><b>Load '+(i+1)+'</b><button class="alt" onclick="cartageLoads.splice('+i+',1);renderCartage()">Remove</button></div>'+[['date','Delivery date','date'],['material','Material','text'],['supplier','Quarry / supplier','text'],['reference','Weighbridge docket no. (optional)','text']].map(([k,label,type])=>'<label>'+label+'</label><input type="'+type+'" '+(type==='number'?'min="0" step="0.01"':'')+' value="'+esc(l[k]||'')+'" oninput="updateCartage('+i+',\''+k+'\',this.value)">').join('')+loadQuantityEditor(l,i)+(me.role==='manager'?loadRateEditor(l,i):'')+loadPhotoEditor(l,i)+'<button type="button" class="alt" onclick="addCartage('+i+')">+ Add another load</button></div>').join('');cartageTotals()}
 function cartageTotals(){
   if(!$('#loadtotal'))return;
   const good=cartageLoads.filter(load=>loadQuantity(load)>0);
