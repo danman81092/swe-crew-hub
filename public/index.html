@@ -100,6 +100,14 @@ button:focus-visible{outline:2px solid #3faeff;outline-offset:2px}
 #app-back[hidden] { display: none; }
 #crew-project-list { display: grid; gap: 12px; }
 #crew-project-list > .folder { margin: 0; text-align: left; overflow-wrap: anywhere; }
+
+.maintenance-machine,.maintenance-task{display:flex;align-items:center;gap:12px;text-align:left}
+.maintenance-machine{width:100%;justify-content:space-between;margin:8px 0}
+.maintenance-machine small,.maintenance-task small{display:block;margin-top:4px}
+.maintenance-machine .pill{flex-shrink:0}
+.maintenance-task{min-height:48px;overflow-wrap:anywhere}
+.maintenance-task input[type=checkbox]{width:24px;height:24px;min-height:0;flex:0 0 24px;margin:0}
+#maintenance-panel summary{cursor:pointer;padding:12px 0}
 </style></head><body><main class="app"><header class="top"><div class="brand"><img src="/logo.jpg" alt="South West Earthworks logo"><div><div class="eyebrow">SOUTH WEST EARTHWORKS</div><h1>CREW HUB</h1></div></div><div class="header-actions"><details id="logout" style="display:none;position:relative"><summary class="alt account-identity" style="cursor:pointer;padding:8px"><span class="account-avatar" aria-hidden="true">♙</span><span class="account-person"><strong id="headerUserName">My Account</strong><small id="headerUserRole">Crew Member</small></span><span class="account-chevron" aria-hidden="true">⌄</span></summary><div class="card account-dropdown"><button class="alt" onclick="accountPage()">⚙ <span>Account details / PIN</span></button><button class="alt" onclick="personalDetails()">♙ <span>My personal information</span></button><button class="alt" id="themeToggle" onclick="toggleTheme()" aria-label="Switch appearance">☾ Dark</button><button class="alt" onclick="openAccountSwitch()">⇄ <span>Switch account</span></button><div class="account-menu-divider"></div><button class="alt account-signout" onclick="logout()">⇥ <span>Sign out</span></button></div></details></div></header><button type="button" class="alt" id="app-back" hidden>← Back</button><div id="screen"></div></main><nav class="nav hidden" id="nav"><button onclick="go('home')" id="n-home"> <b>⌂</b>Home</button><button onclick="go('timesheet')" id="n-timesheet"><b>◷</b>Timesheet</button><button onclick="go('docket')" id="n-docket"><b>▤</b>Job Dockets</button><button onclick="go('history')" id="n-history"><b>◴</b>History</button><button onclick="go('office')" id="n-office" class="hidden"><b>▦</b>Office</button></nav><dialog id="account-switch-dialog" class="card" style="width:min(430px,calc(100% - 32px))" aria-labelledby="account-switch-title">
   <h2 id="account-switch-title">Switch account</h2>
   <form id="account-switch-form">
@@ -479,7 +487,7 @@ async function costJobView(id){try{let {job:j,lines,machineHours,materialQuantit
   });
   $('#xero-open').onclick=()=>xeroInvoiceSetup(id);$('#extraform').onsubmit=async e=>{e.preventDefault();try{await post('/costing/extra',{...Object.fromEntries(new FormData(e.target)),job_id:id});costJobView(id)}catch(e){notify(e.message,true)}}}catch(e){notify(e.message,true)}}
 
-function managementHome(){let active=records.filter(r=>r.type==='timesheet'&&r.status==='approved'&&!r.data.archivedAt),pending=records.filter(r=>r.type==='timesheet'&&r.status==='submitted');$('#screen').innerHTML='<section class="card hero"><div class="eyebrow">ADMINISTRATOR</div><h1>Welcome back 👋</h1><p>Manage your crew, projects and weekly payroll.</p></section><section class="card"><button class="alt" onclick="testMorningPush()">🔔 Send test notification to this device</button></section><section class="grid">'+[['Awaiting approval',pending.length],['Employees',users.filter(u=>u.role!=='manager'&&u.active).length],['Approved for payroll',active.length],['Job dockets',records.filter(r=>r.type==='docket'&&r.status!=='draft').length]].map(([label,n])=>'<div class="card"><div class="muted">'+label+'</div><div class="number">'+n+'</div></div>').join('')+'</section><section class="grid">'+[['people','👥','Employees','Individual employee folders'],['approvals','✓','Timesheets awaiting approval',pending.length+' ready for review'],['jobs','▤','Projects','Dockets, pre-starts, SWMS & plans'],['swms','▤','SWMS','Safe work method statements'],['costing','＄','Job Costing & Profitability','Private live costs and margins'],['payroll','＄','Payroll','Weekly hours and exports'],['archives','▣','Archives','Historical employee records'],['settings','⚙','Settings','Employees, plant & materials'],['compliance','✓','Compliance','Licence expiry & qualifications'],['plant','▤','Manage Equipment','Fleet, servicing, pre-starts & dockets'],['services','⚙','Service tracker','Upcoming & overdue services'],['toolbox','✓','Daily Toolbox Talk','Create and review talks'],['projectcompliance','📁','Safety records','Client toolbox talks and pre-starts']].map(([id,icon,label,desc])=>'<button class="tile" onclick="go(\''+id+'\')"><span>'+icon+'</span>'+label+'<small>'+desc+'</small></button>').join('')+'</section>'}
+function managementHome(){let active=records.filter(r=>r.type==='timesheet'&&r.status==='approved'&&!r.data.archivedAt),pending=records.filter(r=>r.type==='timesheet'&&r.status==='submitted');$('#screen').innerHTML='<section class="card hero"><div class="eyebrow">ADMINISTRATOR</div><h1>Welcome back 👋</h1><p>Manage your crew, projects and weekly payroll.</p></section><section class="card"><button class="alt" onclick="testMorningPush()">🔔 Send test notification to this device</button></section><section class="grid">'+[['Awaiting approval',pending.length],['Employees',users.filter(u=>u.role!=='manager'&&u.active).length],['Approved for payroll',active.length],['Job dockets',records.filter(r=>r.type==='docket'&&r.status!=='draft').length]].map(([label,n])=>'<div class="card"><div class="muted">'+label+'</div><div class="number">'+n+'</div></div>').join('')+'</section><section class="grid">'+[['people','👥','Employees','Individual employee folders'],['approvals','✓','Timesheets awaiting approval',pending.length+' ready for review'],['jobs','▤','Projects','Dockets, pre-starts, SWMS & plans'],['swms','▤','SWMS','Safe work method statements'],['costing','＄','Job Costing & Profitability','Private live costs and margins'],['payroll','＄','Payroll','Weekly hours and exports'],['archives','▣','Archives','Historical employee records'],['settings','⚙','Settings','Employees, plant & materials'],['compliance','✓','Compliance','Licence expiry & qualifications'],['maintenance','⚙','Equipment Maintenance','Shared repair checklists'],['plant','▤','Manage Equipment','Fleet, servicing, pre-starts & dockets'],['services','⚙','Service tracker','Upcoming & overdue services'],['toolbox','✓','Daily Toolbox Talk','Create and review talks'],['projectcompliance','📁','Safety records','Client toolbox talks and pre-starts']].map(([id,icon,label,desc])=>'<button class="tile" onclick="go(\''+id+'\')"><span>'+icon+'</span>'+label+'<small>'+desc+'</small></button>').join('')+'</section>'}
 function managementPayroll(){let rs=records.filter(r=>r.type==='timesheet'&&r.status==='approved'&&!r.data.archivedAt);$('#screen').innerHTML='<section class="card"><h2>Payroll — approved timesheets</h2><button onclick="payroll()">Weekly payroll CSV</button>'+ (rs.map(officeRecord).join('')||'<p>No timesheets awaiting payroll.</p>')+'</section>'}
 function managementArchives(){let rs=records.filter(r=>r.type==='timesheet'&&r.data.archivedAt);$('#screen').innerHTML='<section class="card"><h2>Archived timesheets</h2>'+users.filter(u=>rs.some(r=>r.user_id===u.id)).map(u=>'<div class="line row"><b>'+esc(u.name)+'</b><button class="alt" onclick="openEmployeeArchive('+u.id+')">Open ('+rs.filter(r=>r.user_id===u.id).length+')</button></div>').join('')+(rs.length?'':'<p>No archived timesheets yet.</p>')+'</section>'}
 function openEmployeeArchive(id){officeMode='people';officeUser=id;officeFolder='archive';officeWeek=null;office()}
@@ -887,7 +895,102 @@ async function editSafety(kind,id,cid){let x=(kind==='client'?safetyReg.clients:
 
 function setupNav(){let manager=me.role==='manager';$('#nav').innerHTML=(manager?[['home','⌂','Home'],['people','♟','Employees'],['approvals','✓','Approvals'],['jobs','▤','Projects'],['settings','⚙','Settings'],['notifications','♧','Notifications']]:[['home','⌂','Home'],['timesheet','◷','Timesheet'],['docket','<svg class="excavator-icon" viewBox="0 0 64 48" width="38" height="32" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 36h30M12 31h20l4 5H8zM14 29V18h13l6 11zM18 18v-6h9l4 6M34 17l8-12 9 3 5 18M56 26l-4 9-8-3 2-6M34 17l-5 7"/><rect x="7" y="37" width="32" height="7" rx="3"/><circle cx="14" cy="40.5" r="1"/><circle cx="32" cy="40.5" r="1"/></svg>','Job Dockets'],['history','◴','History'],['licences','▣','Licences'],['notifications','♧','Notifications']]).map(([id,icon,label])=>'<button id="n-'+id+'" onclick="go(\''+id+'\')"><b>'+icon+'</b>'+label+'</button>').join('')}
 
-function go(p){if(p==='costing'&&me?.role==='manager')return costingPage();if(p==='forms')return formsPage();if(p==='swms')return swmsPage();if(p==='toolbox')return toolboxPage();if(p==='projectcompliance')return projectCompliance();if(p==='services')return serviceTracker();if(p==='plant')return plantPage();if(me?.role==='manager'&&['timesheet','docket','history'].includes(p))p='home';page=p;document.querySelectorAll('.nav button').forEach(x=>x.classList.remove('active'));$('#n-'+p)?.classList.add('active');if(p==='home')home();if(p==='notifications')return notificationsPage();if(p==='timesheet')timesheet();if(p==='docket')docket();if(p==='history')submissionsHistory();if(p==='licences'&&me.role==='employee')qualificationPage();if(p==='office')office();if(me.role==='manager'){if(['people','jobs','settings'].includes(p))officeReset(p);if(p==='approvals')pendingTimesheets();if(p==='payroll')managementPayroll();if(p==='archives')managementArchives();if(p==='compliance')qualificationPage()}}
+async function maintenancePage(machineId, draft = '') {
+  $('#screen').innerHTML = '<section class="card" id="maintenance-panel" aria-live="polite">Loading maintenance…</section>';
+  const panel = $('#maintenance-panel');
+  try {
+    if (!machineId) {
+      const fleet = await api('/equipment-maintenance');
+      if (!panel.isConnected) return;
+      panel.innerHTML = `<h2>Equipment Maintenance</h2>
+        ${fleet.map(machine => `<button type="button" class="alt maintenance-machine" data-machine="${machine.id}">
+          <span><strong>${esc(machine.name)}</strong><small>${esc(machine.category)}</small></span>
+          <span class="pill">${machine.open_count} open</span>
+        </button>`).join('') || '<p>No machines in the equipment register yet.</p>'}`;
+      panel.querySelectorAll('[data-machine]').forEach(button => {
+        button.onclick = () => go('maintenance', Number(button.dataset.machine));
+      });
+      return;
+    }
+
+    const {machine, tasks} = await api('/equipment-maintenance/' + machineId);
+    if (!panel.isConnected) return;
+    const open = tasks.filter(task => !task.completed_at);
+    const completed = tasks.filter(task => task.completed_at);
+    const taskDate = value => new Date(value.replace(' ', 'T') + 'Z')
+      .toLocaleDateString('en-AU', {timeZone: 'Australia/Melbourne', day: '2-digit', month: '2-digit', year: 'numeric'});
+    panel.innerHTML = `<button type="button" class="alt" onclick="go('maintenance')">← Equipment Maintenance</button>
+      <h2>${esc(machine.name)}</h2>
+      <form id="maintenance-add">
+        <label for="maintenance-description">What needs fixing?</label>
+        <input id="maintenance-description" name="description" maxlength="500" required>
+        <button type="submit">Add item</button>
+      </form>
+      <h3>To fix (${open.length})</h3>
+      ${open.map(task => `<label class="line maintenance-task">
+        <input type="checkbox" data-task="${task.id}">
+        <span><strong>${esc(task.description)}</strong>
+          <small>Reported by ${esc(task.reporter)} · ${taskDate(task.reported_at)}</small>
+        </span>
+      </label>`).join('') || '<p>No open repair items.</p>'}
+      ${completed.length ? `<details><summary>Completed (${completed.length})</summary>
+        ${completed.map(task => `<div class="line maintenance-task">
+          <span><strong>${esc(task.description)}</strong>
+            <small>Completed by ${esc(task.completer)} · ${taskDate(task.completed_at)}</small>
+          </span>
+        </div>`).join('')}</details>` : ''}`;
+    const form = $('#maintenance-add');
+    form.elements.description.value = draft;
+    let saving = false;
+    let submission;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const input = form.elements.description;
+      const description = input.value.trim();
+      if (!description) return notify('Enter what needs fixing.', true);
+      const button = form.querySelector('button');
+      if (saving) return;
+      if (submission?.description !== description) submission = {description, token: crypto.randomUUID()};
+      saving = true;
+      button.disabled = true;
+      input.readOnly = true;
+      try {
+        await api('/equipment-maintenance/' + machineId, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', 'X-Offline-Token': submission.token},
+          body: JSON.stringify({description})
+        });
+        notify('Repair item added');
+        if (panel.isConnected) await maintenancePage(machineId);
+      } catch (error) { notify(error.message, true); }
+      finally { saving = false; button.disabled = false; input.readOnly = false; }
+    };
+    panel.querySelectorAll('[data-task]').forEach(checkbox => {
+      checkbox.onchange = async () => {
+        if (saving) { checkbox.checked = false; return; }
+        saving = true;
+        checkbox.disabled = true;
+        try {
+          await api('/equipment-maintenance/' + machineId + '/' + checkbox.dataset.task + '/complete', {method: 'PUT'});
+          notify('Repair item completed');
+          if (panel.isConnected) await maintenancePage(machineId, form.elements.description.value);
+        } catch (error) {
+          checkbox.checked = false;
+          notify(error.message, true);
+        } finally { saving = false; checkbox.disabled = false; }
+      };
+    });
+  } catch (error) {
+    if (!panel.isConnected) return;
+    panel.textContent = error.message;
+    const retry = document.createElement('button');
+    retry.textContent = 'Retry';
+    retry.onclick = () => maintenancePage(machineId);
+    panel.append(retry);
+  }
+}
+
+function go(p,machineId){if(p==='maintenance')return maintenancePage(machineId);if(p==='costing'&&me?.role==='manager')return costingPage();if(p==='forms')return formsPage();if(p==='swms')return swmsPage();if(p==='toolbox')return toolboxPage();if(p==='projectcompliance')return projectCompliance();if(p==='services')return serviceTracker();if(p==='plant')return plantPage();if(me?.role==='manager'&&['timesheet','docket','history'].includes(p))p='home';page=p;document.querySelectorAll('.nav button').forEach(x=>x.classList.remove('active'));$('#n-'+p)?.classList.add('active');if(p==='home')home();if(p==='notifications')return notificationsPage();if(p==='timesheet')timesheet();if(p==='docket')docket();if(p==='history')submissionsHistory();if(p==='licences'&&me.role==='employee')qualificationPage();if(p==='office')office();if(me.role==='manager'){if(['people','jobs','settings'].includes(p))officeReset(p);if(p==='approvals')pendingTimesheets();if(p==='payroll')managementPayroll();if(p==='archives')managementArchives();if(p==='compliance')qualificationPage()}}
 const accountSwitchDialog = $('#account-switch-dialog');
 const accountSwitchForm = $('#account-switch-form');
 const accountSwitchName = $('#account-switch-name');
@@ -1066,7 +1169,7 @@ async function openCrewProject(id){
   }catch(error){if(panel.isConnected)panel.textContent=error.message}
 }
 
-function home(){if(me.role==='manager')return managementHome();let mine=records.filter(r=>r.user_id===me.id),submitted=mine.filter(r=>r.status==='submitted'||r.status==='approved').length;$('#screen').innerHTML=`<section class="card hero crew-home-heading"><h2>G'day, ${esc(me.name)} 👋</h2><p>Record your week, plant hours and materials in one place.</p></section>${dailyMotivation()}<div id="morningPermission"></div><section class="grid"><button class="tile" onclick="go('timesheet')"><span>◷</span>Weekly timesheet<small>Hours & signature</small></button><button class="tile" onclick="go('docket')"><span><svg class="excavator-icon" viewBox="0 0 64 48" width="38" height="32" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 36h30M12 31h20l4 5H8zM14 29V18h13l6 11zM18 18v-6h9l4 6M34 17l8-12 9 3 5 18M56 26l-4 9-8-3 2-6M34 17l-5 7"/><rect x="7" y="37" width="32" height="7" rx="3"/><circle cx="14" cy="40.5" r="1"/><circle cx="32" cy="40.5" r="1"/></svg></span>Job Dockets<small>Plant & materials</small></button><button class="tile" onclick="crewProjectsPage()"><span>📁</span>Projects<small>SWMS, pre-starts &amp; plans</small></button><button class="tile" onclick="go('swms')"><span>▤</span>SWMS<small>Safe work method statements</small></button><button class="tile" onclick="go('plant')"><span>✓</span>Daily pre-starts<small>Equipment inspections</small></button><button class="tile" onclick="go('toolbox')"><span>✓</span>Daily Toolbox Talk<small>Create & sign daily talks</small></button><button class="tile" onclick="go('licences')"><span>▣</span>My licences<small>Qualifications & expiry</small></button><button class="tile" onclick="personalDetails()"><span>♙</span>My personal information<small>Contact & emergency details</small></button><button class="tile" onclick="go('forms')"><span>📁</span>Forms<small>Assigned site documents</small></button><button class="tile" onclick="go('history')"><span>◴</span>My history<small>${submitted} submitted</small></button>${me.role==='manager'?'<button class="tile" onclick="go(\'office\')"><span>▦</span>Office dashboard<small>Review submissions</small></button>':''}</section><section class="card"><h2>My recent submissions</h2>${mine.slice(0,4).map(r=>`<div class="line row"><div><b>${r.type==='timesheet'?'Weekly timesheet':'Plant & materials'}</b><div class="muted">${esc(r.week||r.date)}</div></div><span class="pill">${esc(r.status)}</span></div>`).join('')||'<p>No records yet. Start your first timesheet.</p>'}</section>`}
+function home(){if(me.role==='manager')return managementHome();let mine=records.filter(r=>r.user_id===me.id),submitted=mine.filter(r=>r.status==='submitted'||r.status==='approved').length;$('#screen').innerHTML=`<section class="card hero crew-home-heading"><h2>G'day, ${esc(me.name)} 👋</h2><p>Record your week, plant hours and materials in one place.</p></section>${dailyMotivation()}<div id="morningPermission"></div><section class="grid"><button class="tile" onclick="go('timesheet')"><span>◷</span>Weekly timesheet<small>Hours & signature</small></button><button class="tile" onclick="go('docket')"><span><svg class="excavator-icon" viewBox="0 0 64 48" width="38" height="32" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 36h30M12 31h20l4 5H8zM14 29V18h13l6 11zM18 18v-6h9l4 6M34 17l8-12 9 3 5 18M56 26l-4 9-8-3 2-6M34 17l-5 7"/><rect x="7" y="37" width="32" height="7" rx="3"/><circle cx="14" cy="40.5" r="1"/><circle cx="32" cy="40.5" r="1"/></svg></span>Job Dockets<small>Plant & materials</small></button><button class="tile" onclick="crewProjectsPage()"><span>📁</span>Projects<small>SWMS, pre-starts &amp; plans</small></button><button class="tile" onclick="go('swms')"><span>▤</span>SWMS<small>Safe work method statements</small></button><button class="tile" onclick="go('maintenance')"><span>⚙</span>Equipment Maintenance<small>Report and tick off repairs</small></button><button class="tile" onclick="go('plant')"><span>✓</span>Daily pre-starts<small>Equipment inspections</small></button><button class="tile" onclick="go('toolbox')"><span>✓</span>Daily Toolbox Talk<small>Create & sign daily talks</small></button><button class="tile" onclick="go('licences')"><span>▣</span>My licences<small>Qualifications & expiry</small></button><button class="tile" onclick="personalDetails()"><span>♙</span>My personal information<small>Contact & emergency details</small></button><button class="tile" onclick="go('forms')"><span>📁</span>Forms<small>Assigned site documents</small></button><button class="tile" onclick="go('history')"><span>◴</span>My history<small>${submitted} submitted</small></button>${me.role==='manager'?'<button class="tile" onclick="go(\'office\')"><span>▦</span>Office dashboard<small>Review submissions</small></button>':''}</section><section class="card"><h2>My recent submissions</h2>${mine.slice(0,4).map(r=>`<div class="line row"><div><b>${r.type==='timesheet'?'Weekly timesheet':'Plant & materials'}</b><div class="muted">${esc(r.week||r.date)}</div></div><span class="pill">${esc(r.status)}</span></div>`).join('')||'<p>No records yet. Start your first timesheet.</p>'}</section>`}
 
 let autoDraft=null,autoBusy=false;
 function draftSnapshot(type){if(type==='timesheet'){let w=$('#week').value;return {w,data:{days:daysData(),signature:signature?$('#sig').toDataURL('image/png'):''}}}let w=$('#dw').value;return {w,data:{job:$('#dj').value.trim(),job_catalog_id:Number($('#djselect')?.value)||null,description:$('#dworks').value.trim(),machines:machineGridData(),materials:[...legacyMaterials,...cartageMaterials(w)],loads:structuredClone(cartageLoads),notes:$('#dn').value,layout:'weekly',photos:docketPhotos}}}
