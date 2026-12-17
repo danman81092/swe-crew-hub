@@ -10,6 +10,7 @@ import {rateLimit} from 'express-rate-limit';
 import path from 'node:path';
 import fs from 'node:fs';
 import { createServiceHistoryPdf, serviceHistoryFilename } from './service-history-pdf.js';
+import { createToolboxPdf, toolboxFilename } from './toolbox-pdf.js';
 const app=express(), PORT=process.env.PORT||3000;
 fs.mkdirSync(process.env.DATA_DIR||'./data',{recursive:true});
 const db=new Database(path.join(process.env.DATA_DIR||'./data','swe.sqlite'));
@@ -478,6 +479,19 @@ app.post('/api/safety-register',auth,manager,(req,res)=>{try{let {kind,id,name,c
 const toolboxMorning=["Today's work, work areas and crew roles confirmed.","Changes from yesterday discussed with the crew.","Previous work areas checked for damage, open excavations and displaced barriers.","Traffic control in place before starting work.","Plant pre-starts completed and defects reported.","PPE and radios checked.","Relevant SWMS reviewed and suitable for today's work.","Dust control, weather and ground conditions checked.","First aid and emergency access confirmed."], toolboxEnd=["Patches, excavations and road edges left safe.","Required signs and barriers left in place.","Plant secured and loose materials cleared from the road.","Defects, incidents and unfinished work reported to Fulton Hogan."];
 function toolSig(x){return typeof x==='string'&&x.length<500000&&/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(x)}
 app.get('/api/toolbox',auth,(req,res)=>{res.set('Cache-Control','no-store');let q='SELECT t.*,u.name employee FROM toolbox_talks t JOIN users u ON u.id=t.user_id';res.json((req.user.role==='manager'?db.prepare(q+' ORDER BY t.id DESC').all():db.prepare(q+' WHERE t.user_id=? ORDER BY t.id DESC').all(req.user.id)).map(r=>({...r,data:JSON.parse(r.data)})))});
+app.get('/api/toolbox/:id/pdf',auth,async(req,res)=>{
+  try{
+    const record=db.prepare("SELECT t.*,u.name employee FROM toolbox_talks t JOIN users u ON u.id=t.user_id WHERE t.id=? AND t.status='completed' AND (?=1 OR t.user_id=?)").get(Number(req.params.id),Number(req.user.role==='manager'),req.user.id);
+    if(!record)return res.status(404).json({error:'Completed toolbox talk not found'});
+    record.data=JSON.parse(record.data);
+    const project=db.prepare('SELECT p.name,c.name client FROM safety_projects p LEFT JOIN safety_clients c ON c.id=p.client_id WHERE p.id=?').get(record.data.project_id);
+    let logo=null;
+    try{logo=fs.readFileSync(path.join('public','logo.jpg'))}catch{}
+    const name=project?[project.client,project.name].filter(Boolean).join(' / '):'Unallocated';
+    const bytes=await createToolboxPdf(record,name,logo);
+    res.set('Cache-Control','no-store').type('application/pdf').attachment(toolboxFilename(record,project?.name)).send(Buffer.from(bytes));
+  }catch(error){console.error('Toolbox PDF generation failed',error.message);res.status(500).json({error:'Could not generate the toolbox talk PDF'})}
+});
 app.post('/api/toolbox',auth,(req,res)=>{try{let d=req.body;if(!safetyProject(d.project_id)||!d.site?.trim()||!d.presenter?.trim()||!/^\d{4}-\d{2}-\d{2}$/.test(d.date))throw Error('Select project, date, site and presenter');let x=db.prepare('INSERT INTO toolbox_talks(user_id,data) VALUES (?,?)').run(req.user.id,JSON.stringify({project_id:d.project_id,date:d.date,site:d.site,presenter:d.presenter,work:d.work||'',morning:[],attendance:[],end:[],morningQuestions:toolboxMorning,endQuestions:toolboxEnd}));res.json({id:x.lastInsertRowid})}catch(e){fail(res,e)}});
 app.put('/api/toolbox/:id',auth,(req,res)=>{try{let r=db.prepare('SELECT * FROM toolbox_talks WHERE id=? AND user_id=?').get(Number(req.params.id),req.user.id);if(!r||r.status==='completed')throw Error('Talk unavailable or completed');let old=JSON.parse(r.data),n=req.body.data||{},action=req.body.action;let d={...old},status=r.status;if(status==='draft'){d.morning=n.morning;d.attendance=n.attendance;d.discussion=String(n.discussion||'');d.morningSignature=n.morningSignature;if(!Array.isArray(d.attendance)||d.attendance.length>40||d.attendance.some(a=>!a.name||!a.company||!toolSig(a.signature)))throw Error('Each attendee needs name, company and signature');if(action==='morning'){if(d.morning?.length!==9||d.morning.some(x=>!['Yes','No','N/A'].includes(x))||!d.attendance.length||!toolSig(d.morningSignature))throw Error('Complete checks, attendance and supervisor signature');if(d.morning.includes('No')&&!d.discussion.trim())throw Error('Explain unresolved morning checks');d.morningAt=new Date().toISOString();status='morning'}else if(action!=='draft')throw Error('Invalid stage')}else{d.end=n.end;d.handover=String(n.handover||'');d.endSignature=n.endSignature;if(action==='complete'){if(d.end?.length!==4||d.end.some(x=>!['Yes','No','N/A'].includes(x))||!toolSig(d.endSignature))throw Error('Complete end checks and signature');if(d.end.includes('No')&&!d.handover.trim())throw Error('Explain outstanding end checks');d.endAt=new Date().toISOString();status='completed'}else if(action!=='draft')throw Error('Invalid stage')}if(JSON.stringify(d).length>8000000)throw Error('Record too large');db.prepare('UPDATE toolbox_talks SET data=?,status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(JSON.stringify(d),status,r.id);res.json({ok:true})}catch(e){fail(res,e)}});
 
