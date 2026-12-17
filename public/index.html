@@ -519,10 +519,10 @@ function jobCostTotals(lines,kind,quantities=[]){
   return [...items.values()].sort((a,b)=>a.name.localeCompare(b.name,'en-AU'));
 }
 
-function jobTotalsTable(title,items,quantityLabel){
+function jobTotalsTable(title,items,quantityLabel,headingAction=""){
   const amount=items.reduce((sum,item)=>sum+item.amount,0);
   const costLabel=items.some(item=>item.missing)?'Recorded total (incomplete)':'Total';
-  return `<h4>${title}</h4>`+(items.length?`<table style="width:100%;text-align:left">
+  return `<div class="row"><h4>${title}</h4>${headingAction}</div>`+(items.length?`<table style="width:100%;text-align:left">
     <thead><tr><th scope="col">Item</th>${quantityLabel?`<th scope="col">${quantityLabel}</th>`:''}<th scope="col">Amount ex GST</th></tr></thead>
     <tbody>${items.map(item=>`<tr><td>${esc(item.name)}${item.status?`<br><small>${esc(item.status)}</small>`:''}</td>
       ${quantityLabel?`<td>${esc(item.quantities.join(' + ')||'—')}</td>`:''}
@@ -532,7 +532,7 @@ function jobTotalsTable(title,items,quantityLabel){
   </table>`:'<p>None recorded.</p>');
 }
 
-function jobDailyCostTables(days){
+function jobDailyCostTables(days,jobId,projectRecords){
   return Object.keys(days).sort().reverse().map(day=>{
     const items=days[day].map(line=>({
       name:line.name,
@@ -543,7 +543,7 @@ function jobDailyCostTables(days){
       issue:line.issue||'Missing rate',
       status:line.status
     }));
-    return `<div class="line">${jobTotalsTable(esc(dateLabel(day)),items,'Quantity')}</div>`;
+    return `<div class="line">${jobTotalsTable(esc(dateLabel(day)),items,'Quantity',dayEditButton(day,projectRecords.filter(r=>recordedDocketDays(r).includes(day)).map(r=>r.id),jobId))}</div>`;
   }).join('')||'<p>No daily amounts recorded.</p>';
 }
 
@@ -664,7 +664,7 @@ async function renderXeroDraftReview(panel,jobId,organisation,showAmounts){
   }catch(error){if(review.isConnected)review.textContent=error.message}
 }
 
-async function costJobView(id){try{let {job:j,lines,machineHours,materialQuantities}=await api('/costing/job/'+id),quantities=jobQuantitySummary(materialQuantities,false),total=lines.reduce((a,x)=>a+(x.amount??0),0),missing=lines.filter(x=>x.amount===null),draft=lines.filter(x=>['draft','returned'].includes(x.status)).reduce((a,x)=>a+(x.amount??0),0),target=j.budget*(1-j.margin/100),machineTotal=lines.filter(x=>x.kind==='machine').reduce((a,x)=>a+(x.amount??0),0),days={};for(let x of lines)(days[x.day]??=[]).push(x);$('#screen').innerHTML='<section class="card"><button class="alt" onclick="costingPage()">← Job costing</button><h2>'+esc(j.name)+'</h2><p>'+esc(j.client)+' · management only · ex GST</p><button class="alt" onclick="costJobForm('+id+')">Edit job settings</button>'+jobMarginSummary(j,total)+'<div class="grid">'+[['Machine hours × hourly rate',machineTotal],['Other recorded amounts',total-machineTotal],['Total recorded to date',total],...(j.budget>0?[['Contract value',j.budget],['Contract less recorded amounts',j.budget-total],['Remaining target budget',target-total]]:[])].map(([k,v])=>'<div class="card"><small>'+k+'</small><div class="number">'+costMoney(v)+'</div></div>').join('')+'</div><p>Hourly-rate jobs do not need a contract value. Includes '+costMoney(draft)+' unapproved draft/returned costs.</p><p>Machine totals use hours entered on plant dockets, not timesheet hours alone. These rates represent recorded job value, not actual operating cost or profit. Unrecorded work and missing rates are excluded.</p>'+(missing.length?'<p style="color:#d77722"><b>Missing rates or quantities — estimates incomplete:</b> '+esc([...new Set(missing.map(x=>x.name+' / '+x.unit))].join(', '))+'</p>':'')+'<button class="alt" onclick="costRateForm()">Manage rates</button><h3>Daily recorded amounts</h3>'+jobDailyCostTables(days)+'<h3>Add other expense</h3><form id="extraform"><label>Date</label><input name="day" type="date" value="'+today()+'" required><label>Description</label><input name="label" required><label>Cost ex GST</label><input name="amount" type="number" min="0" step=".01" required><button>Add expense</button></form>'+jobProjectTotals(lines,machineHours,quantities,j.start_day)+'<h3>Xero draft invoice</h3><button class="alt" id="xero-open">Prepare Xero draft</button><div id="xero-invoice-panel"></div></section>';$('#screen').querySelectorAll('[data-rate-kind]').forEach(button=>{
+async function costJobView(id){try{records=await api('/records');let {job:j,lines,machineHours,materialQuantities}=await api('/costing/job/'+id),quantities=jobQuantitySummary(materialQuantities,false),total=lines.reduce((a,x)=>a+(x.amount??0),0),missing=lines.filter(x=>x.amount===null),draft=lines.filter(x=>['draft','returned'].includes(x.status)).reduce((a,x)=>a+(x.amount??0),0),target=j.budget*(1-j.margin/100),machineTotal=lines.filter(x=>x.kind==='machine').reduce((a,x)=>a+(x.amount??0),0),days={};for(let x of lines)(days[x.day]??=[]).push(x);const projectRecords=records.filter(r=>r.type==='docket'&&(r.data.job_catalog_id?Number(r.data.job_catalog_id)===j.catalog_id:docketNameKey(r.data.job)===docketNameKey(j.name)));for(const r of projectRecords.filter(canCorrectDocket))for(const day of recordedDocketDays(r))if(day>=j.start_day)days[day]??=[];$('#screen').innerHTML='<section class="card"><button class="alt" onclick="costingPage()">← Job costing</button><h2>'+esc(j.name)+'</h2><p>'+esc(j.client)+' · management only · ex GST</p><button class="alt" onclick="costJobForm('+id+')">Edit job settings</button>'+jobMarginSummary(j,total)+'<div class="grid">'+[['Machine hours × hourly rate',machineTotal],['Other recorded amounts',total-machineTotal],['Total recorded to date',total],...(j.budget>0?[['Contract value',j.budget],['Contract less recorded amounts',j.budget-total],['Remaining target budget',target-total]]:[])].map(([k,v])=>'<div class="card"><small>'+k+'</small><div class="number">'+costMoney(v)+'</div></div>').join('')+'</div><p>Hourly-rate jobs do not need a contract value. Includes '+costMoney(draft)+' unapproved draft/returned costs.</p><p>Machine totals use hours entered on plant dockets, not timesheet hours alone. These rates represent recorded job value, not actual operating cost or profit. Unrecorded work and missing rates are excluded.</p>'+(missing.length?'<p style="color:#d77722"><b>Missing rates or quantities — estimates incomplete:</b> '+esc([...new Set(missing.map(x=>x.name+' / '+x.unit))].join(', '))+'</p>':'')+'<button class="alt" onclick="costRateForm()">Manage rates</button><h3>Daily recorded amounts</h3>'+jobDailyCostTables(days,id,projectRecords)+'<h3>Add other expense</h3><form id="extraform"><label>Date</label><input name="day" type="date" value="'+today()+'" required><label>Description</label><input name="label" required><label>Cost ex GST</label><input name="amount" type="number" min="0" step=".01" required><button>Add expense</button></form>'+jobProjectTotals(lines,machineHours,quantities,j.start_day)+'<h3>Xero draft invoice</h3><button class="alt" id="xero-open">Prepare Xero draft</button><div id="xero-invoice-panel"></div></section>';$('#screen').querySelectorAll('[data-rate-kind]').forEach(button=>{
     const {rateKind,rateName,rateUnit}=button.dataset;
     button.onclick=()=>costRateForm(rateKind,{jobId:id,name:rateName,unit:rateUnit});
   });
@@ -1543,11 +1543,11 @@ function timesheetDayView(day,week,index){
     <div style="white-space:pre-wrap">${esc(day.description)}</div>
   </div>`;
 }
-function docketQuantityTable(title,items,editItem){
+function docketQuantityTable(title,items,editItem,headingAction=""){
   const totals=new Map();
   for(const item of items)totals.set(item.unit,(totals.get(item.unit)||0)+item.qty);
   const format=qty=>qty.toLocaleString('en-AU',{maximumFractionDigits:4});
-  return `<h4>${esc(title)}</h4>`+(items.length?`<div class="tablewrap"><table style="width:100%;text-align:left">
+  return `<div class="row"><h4>${esc(title)}</h4>${headingAction}</div>`+(items.length?`<div class="tablewrap"><table style="width:100%;text-align:left">
     <thead><tr><th scope="col">Item</th><th scope="col">Quantity</th></tr></thead>
     <tbody>${items.map(item=>{
       const action=editItem?.(item);
@@ -1580,16 +1580,17 @@ function docketQuantityLines(record){
   return lines;
 }
 
-function dailyQuantityTables(lines,editItem){
+function dailyQuantityTables(lines,editItem,dayRecords=[]){
   const days=new Map();
   for(const line of lines){
     if(!days.has(line.day))days.set(line.day,[]);
     days.get(line.day).push(line);
   }
+  for(const r of dayRecords)for(const day of recordedDocketDays(r))if(!days.has(day))days.set(day,[]);
   return [...days].sort(([a],[b])=>b.localeCompare(a)).map(([day,items])=>{
     const totals=editItem?[...items.filter(item=>item.kind==='machine'||Number.isInteger(item.loadIndex)),
       ...jobQuantitySummary(items.filter(item=>item.kind==='material'&&!Number.isInteger(item.loadIndex)),false)]:jobQuantitySummary(items,false);
-    return docketQuantityTable(dateLabel(day)||'Date unavailable',totals,editItem);
+    return docketQuantityTable(dateLabel(day)||'Date unavailable',totals,editItem,dayEditButton(day,dayRecords.filter(r=>recordedDocketDays(r).includes(day)).map(r=>r.id)));
   }).join('')||'<p>No daily quantities recorded.</p>';
 }
 
@@ -1608,7 +1609,7 @@ function docketRecordView(record,crewView=false){
     <h3>Description of works</h3><div style="white-space:pre-wrap">${esc(d.description||'Not recorded')}</div>
     ${!crewView&&canEditDocket(record)?`<button type="button" onclick="openDocket(${record.id})">Edit docket</button>`:''}
     <h3>Daily recorded quantities</h3>
-    ${dailyQuantityTables(lines,editItem)}
+    ${dailyQuantityTables(lines,editItem,canCorrect?[record]:[])}
     <h3>Docket totals</h3>
     ${projectQuantityTables(lines)}
     ${d.notes?`<h3>Notes</h3><p style="white-space:pre-wrap">${esc(d.notes)}</p>`:''}
@@ -2039,6 +2040,159 @@ function replaceMachineDay(data,record,index,originalDate,date,name,hours){
   if(machine.qty===0)data.machines.splice(index,1);
 }
 
+function recordedDocketDays(record){
+  const days=new Set(docketQuantityLines(record).map(line=>line.day));
+  for(const load of record.data.loads||[])if(/^\d{4}-\d{2}-\d{2}$/.test(load.date||''))days.add(load.date);
+  if(!days.size)days.add(record.date);
+  return [...days].filter(day=>/^\d{4}-\d{2}-\d{2}$/.test(day));
+}
+function dayEditButton(day,ids,jobId=null){
+  const editable=ids.filter(id=>canCorrectDocket(records.find(r=>r.id===id)));
+  return me?.role==='manager'&&editable.length&&/^\d{4}-\d{2}-\d{2}$/.test(day)?
+    '<button type="button" class="alt" style="width:auto;min-height:32px;padding:5px 12px" onclick="editDocketDay(\''+day+'\','+JSON.stringify(editable)+','+(jobId||'null')+')">✎ Edit day</button>':'';
+}
+function dayQuantityItems(record,key,day){
+  const index=docketDayIndex(day,recWeek(record));
+  return (record.data[key]||[]).flatMap((item,i)=>{
+    if(key==='materials'&&item.fromCartage&&(record.data.loads||[]).length)return [];
+    const qty=Array.isArray(item.daily)&&item.daily.length?item.daily[index]:record.date===day?item.qty:0;
+    return Number(qty)>0?[{...item,qty:Number(qty),index:i}]:[];
+  });
+}
+function mergeDayQuantities(record,key,day,rows){
+  const index=docketDayIndex(day,recWeek(record));
+  const original=record.data[key]||[];
+  const byIndex=new Map(rows.filter(row=>row.index!==null).map(row=>[row.index,row]));
+  const selected=new Set(dayQuantityItems(record,key,day).map(row=>row.index));
+  const result=[];
+  const make=(row,item={})=>{
+    const daily=Array(7).fill(0);daily[index]=row.qty;
+    const next={...item,name:row.name,unit:row.unit,daily,qty:row.qty};
+    delete next.index;return next;
+  };
+  original.forEach((item,i)=>{
+    if(!selected.has(i)){result.push(item);return}
+    const row=byIndex.get(i);
+    if(row&&row.name===item.name&&row.unit===(item.unit||(key==='machines'?'hours':'tonnes'))&&row.qty===Number(Array.isArray(item.daily)&&item.daily.length?item.daily[index]:item.qty)){
+      result.push(item);return;
+    }
+    const daily=machineDayHours(item,record);
+    daily[index]=0;
+    const qty=daily.reduce((sum,value)=>sum+Number(value||0),0);
+    if(row&&row.name===item.name&&row.unit===(item.unit||(key==='machines'?'hours':'tonnes'))){
+      daily[index]=row.qty;
+      if(qty+row.qty>0)result.push({...item,unit:row.unit,daily,qty:qty+row.qty});
+    }else{
+      if(qty>0)result.push({...item,daily,qty});
+      if(row&&row.qty>0)result.push(make(row,item));
+    }
+  });
+  rows.filter(row=>row.index===null&&row.qty>0).forEach(row=>result.push(make(row)));
+  return result;
+}
+async function editDocketDay(day,ids,jobId=null){
+  if(me.role!=='manager'||$('#docket-day-editor'))return;
+  const individual=Boolean(navCurrent?.n==='viewRecord');
+  const dialog=document.createElement('dialog');
+  dialog.id='docket-day-editor';
+  dialog.style.cssText='width:min(94vw,760px);max-height:90vh;overflow:auto;border:1px solid #94a3b8;border-radius:12px;padding:20px';
+  dialog.innerHTML='<h2>Edit day · '+esc(dateLabel(day))+'</h2><p>Loading latest entries…</p>';
+  document.body.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.showModal();
+  try{
+    const latest=await api('/records');
+    if(!dialog.isConnected)return;
+    const selected=latest.filter(r=>ids.includes(r.id)&&canCorrectDocket(r)&&recordedDocketDays(r).includes(day));
+    if(!selected.length)throw Error('No submitted entries found for this day.');
+    records=latest;
+    const quantityRow=(item,key)=>'<div class="day day-quantity" data-index="'+(item.index??'')+'"><label> '+(key==='machines'?'Equipment / labour':'Material')+'</label><input class="day-name" list="'+(key==='machines'?'day-machines':'day-materials')+'" required maxlength="200" value="'+esc(item.name||'')+'">'+
+      (key==='materials'?'<label>Unit</label><input class="day-unit" required value="'+esc(item.unit||'tonnes')+'">':'')+
+      '<label>'+(key==='machines'?'Hours':'Quantity')+'</label><input class="day-qty" type="number" min="0" step="any" required value="'+esc(item.qty??'')+'"><button type="button" class="alt day-remove">Remove</button></div>';
+    const field=(key,label,value,type='text')=>'<label>'+label+'</label><input data-field="'+key+'" type="'+type+'" '+(type==='number'?'min="0" step="any"':'')+' value="'+esc(value??'')+'">';
+    const selectField=(key,label,value,options)=>'<label>'+label+'</label><select data-field="'+key+'">'+options.map(([v,l])=>'<option value="'+v+'" '+(value===v?'selected':'')+'>'+l+'</option>').join('')+'</select>';
+    const loadRow=(load={})=>'<div class="day day-load">'+field('date','Delivery date',load.date||day,'date')+field('material','Material',load.material)+field('supplier','Quarry / supplier',load.supplier)+field('reference','Weighbridge docket number',load.reference)+selectField('quantityUnit','Quantity unit',load.quantityUnit||'ton',[['ton','Tonnes'],['m3','Cubic metres']])+field('tonnes','Net tonnes',load.tonnes,'number')+field('volumeM3','Volume (m³)',load.volumeM3,'number')+field('rate','Rate ($ ex GST)',load.rate,'number')+selectField('rateUnit','Rate per',load.rateUnit||'ton',[['ton','Tonne'],['m3','Cubic metre']])+'<label>Weighbridge photo</label><div class="day-load-photo">'+(safePhoto(load.photo)?'<img style="width:100%;max-width:240px" src="'+safePhoto(load.photo)+'" alt="Weighbridge photo">':'')+'</div><input type="file" class="day-photo-input" accept="image/*"><button type="button" class="alt day-photo-remove">Remove photo</button><button type="button" class="alt day-remove">Remove load</button></div>';
+    dialog.innerHTML='<form><h2>Edit day · '+esc(dateLabel(day))+'</h2><p>Changes apply to the selected day. Other days remain unchanged.</p><datalist id="day-machines">'+catalog.filter(c=>c.kind==='machine').map(c=>'<option value="'+esc(c.name)+'">').join('')+'</datalist><datalist id="day-materials">'+catalog.filter(c=>c.kind==='material').map(c=>'<option value="'+esc(c.name)+'">').join('')+'</datalist>'+
+      selected.map(r=>'<fieldset class="day-record" data-id="'+r.id+'" style="min-width:0;margin:12px 0;padding:12px;border:1px solid #94a3b8;border-radius:8px"><legend><b>'+esc(r.employee)+' · Docket #'+r.id+'</b></legend><p>'+esc(r.data.job)+' · '+esc(r.status)+'</p>'+
+        [['machines','Machine hours / labour'],['materials','Other materials']].map(([key,title])=>'<h3>'+title+'</h3><div data-entries="'+key+'">'+dayQuantityItems(r,key,day).map(item=>quantityRow(item,key)).join('')+'</div><button type="button" class="alt day-add" data-kind="'+key+'">+ Add '+(key==='machines'?'equipment / labour':'material')+'</button>').join('')+
+        '<h3>Quarry loads &amp; cartage</h3><div data-entries="loads">'+(r.data.loads||[]).filter(l=>l.date===day).map(loadRow).join('')+'</div><button type="button" class="alt day-add" data-kind="loads">+ Add load</button><details><summary>Weekly description and notes</summary><p class="muted">These fields belong to the whole weekly docket, not just this day.</p><label>Description of works</label><textarea class="day-description">'+esc(r.data.description||'')+'</textarea><label>Notes</label><textarea class="day-notes">'+esc(r.data.notes||'')+'</textarea></details></fieldset>').join('')+
+      '<p class="muted">Changed dockets return to submitted status for review. The original is kept in change history.</p><p role="alert" class="docket-error"></p><div class="actions"><button type="submit">Save day changes</button><button type="button" class="alt day-cancel">Cancel</button></div></form>';
+    const form=dialog.querySelector('form'),status=form.querySelector('[role=alert]');
+    let busy=0;
+    for(const group of form.querySelectorAll('.day-record')){
+      const r=selected.find(r=>r.id===Number(group.dataset.id));
+      group.querySelectorAll('.day-load').forEach((row,i)=>{row.original=structuredClone((r.data.loads||[]).filter(l=>l.date===day)[i]);row.photo=row.original.photo});
+    }
+    form.onclick=event=>{
+      const button=event.target.closest('button');if(!button)return;
+      if(button.classList.contains('day-cancel')){dialog.close();return}
+      if(button.classList.contains('day-remove')){button.closest('.day').remove();return}
+      if(button.classList.contains('day-photo-remove')){const row=button.closest('.day-load');row.photo=null;row.querySelector('.day-load-photo').replaceChildren();return}
+      if(button.classList.contains('day-add')){
+        const key=button.dataset.kind,container=button.closest('.day-record').querySelector('[data-entries="'+key+'"]');
+        container.insertAdjacentHTML('beforeend',key==='loads'?loadRow():quantityRow({},key));
+        container.lastElementChild.querySelector('input')?.focus();
+      }
+    };
+    form.onchange=async event=>{
+      if(!event.target.matches('.day-photo-input'))return;
+      const input=event.target,file=input.files?.[0],row=input.closest('.day-load');if(!file)return;
+      busy++;let url;
+      try{
+        if(file.size>30*1024*1024)throw Error('Photo too large');
+        url=URL.createObjectURL(file);const img=new Image();img.src=url;await img.decode();
+        const ratio=Math.min(1,1800/Math.max(img.width,img.height)),canvas=document.createElement('canvas');
+        canvas.width=Math.max(1,Math.round(img.width*ratio));canvas.height=Math.max(1,Math.round(img.height*ratio));
+        const ctx=canvas.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);
+        let q=.85,src=canvas.toDataURL('image/jpeg',q);while(src.length>400000&&q>.35){q-=.1;src=canvas.toDataURL('image/jpeg',q)}
+        if(src.length>400000)throw Error('Crop or retake photo');
+        row.photo={src,at:new Date().toISOString()};const preview=document.createElement('img');preview.src=src;preview.alt='Weighbridge photo';preview.style.cssText='width:100%;max-width:240px';row.querySelector('.day-load-photo').replaceChildren(preview);
+      }catch(e){status.textContent=e.message}finally{if(url)URL.revokeObjectURL(url);input.value='';busy--}
+    };
+    form.onsubmit=async event=>{
+      event.preventDefault();if(busy){status.textContent='Wait for photos to finish loading.';return}
+      const save=event.submitter,cancel=form.querySelector('.day-cancel');save.disabled=cancel.disabled=true;dialog.oncancel=e=>e.preventDefault();
+      try{
+        const changes=[];
+        for(const group of form.querySelectorAll('.day-record')){
+          const r=selected.find(r=>r.id===Number(group.dataset.id)),week=recWeek(r),offset=docketDayIndex(day,week);
+          if(offset<0||offset>6)throw Error('Entry date is outside the original docket week. Use Edit docket to correct the week.');
+          const data=structuredClone(r.data);
+          for(const key of ['machines','materials']){
+            const rows=[...group.querySelectorAll('[data-entries="'+key+'"] .day-quantity')].map(row=>{
+              const index=row.dataset.index===''?null:Number(row.dataset.index),name=row.querySelector('.day-name').value.trim(),unit=key==='machines'?(index===null?'hours':r.data.machines[index].unit||'hours'):row.querySelector('.day-unit').value.trim(),qty=Number(row.querySelector('.day-qty').value);
+              if(!name||!unit||!Number.isFinite(qty)||qty<0)throw Error('Enter a name, unit and valid quantity.');
+              return {index,name,unit,qty};
+            });
+            data[key]=mergeDayQuantities(r,key,day,rows);
+          }
+          const loads=[...group.querySelectorAll('.day-load')].map(row=>{
+            const load={...row.original};
+            for(const input of row.querySelectorAll('[data-field]')){const key=input.dataset.field;if(row.original&&String(row.original[key]??(key==='quantityUnit'||key==='rateUnit'?'ton':''))===input.value)continue;load[key]=input.value;}
+            if(!load.date)load.date=day;
+            const i=docketDayIndex(load.date,week);
+            if(!/^\d{4}-\d{2}-\d{2}$/.test(load.date)||i<0||i>6)throw Error('Load date must be within the original docket week.');
+            if(row.photo)load.photo=row.photo;else if(row.photo===null)delete load.photo;
+            return load;
+          });
+          const originalLoads=r.data.loads||[],oldDayLoads=originalLoads.filter(load=>load.date===day);
+          if(JSON.stringify(oldDayLoads)!==JSON.stringify(loads)){
+            data.loads=[...originalLoads.filter(load=>load.date!==day),...loads];
+            data.materials=[...data.materials.filter(item=>!item.fromCartage||!originalLoads.length),...cartageMaterials(week,false,data.loads)];
+          }
+          const desc=group.querySelector('.day-description').value,notes=group.querySelector('.day-notes').value;
+          if(desc!==(r.data.description||''))data.description=desc;
+          if(notes!==(r.data.notes||''))data.notes=notes;
+          if(JSON.stringify(data)!==JSON.stringify(r.data))changes.push({id:r.id,revision:r.revision,data});
+        }
+        if(!changes.length){dialog.close();return}
+        await api('/records/docket-day',{method:'PUT',body:JSON.stringify({day,changes})});
+        dialog.close();await refresh();
+        if(jobId)await costJobView(jobId);else if(ids.length===1&&individual)viewRecord(ids[0]);else office();
+        notify('Day changes saved — job costing updated');
+      }catch(e){status.textContent=e.message;save.disabled=cancel.disabled=false;dialog.oncancel=null}
+    };
+  }catch(e){dialog.innerHTML='<p class="docket-error">'+esc(e.message)+'</p><button class="alt">Close</button>';dialog.querySelector('button').onclick=()=>dialog.close()}
+}
+
 function editDocketLine(id,kind,index,machineDate){
   const record=records.find(row=>row.id===id&&row.type==='docket');
   if(!canCorrectDocket(record)||$('#docket-line-editor'))return;
@@ -2147,7 +2301,7 @@ function officeProjectView(name){
   const lines=dockets.flatMap(docketQuantityLines);
   const source=dockets.find(record=>['submitted','approved'].includes(record.status));
   return `<button class="alt" onclick="officeReset('jobs')">← Projects</button><h2>${esc(name)}</h2><button class="alt" onclick="officeJobSwms()">SWMS</button>
-    <h3>Daily recorded quantities</h3>${dailyQuantityTables(lines.map(line=>({...line,name:line.recordId&&(line.kind==='machine'||Number.isInteger(line.loadIndex))?line.name+' · '+(records.find(r=>r.id===line.recordId)?.employee||''):line.name})),docketLineAction)}
+    <h3>Daily recorded quantities</h3>${dailyQuantityTables(lines.map(line=>({...line,name:line.recordId&&(line.kind==='machine'||Number.isInteger(line.loadIndex))?line.name+' · '+(records.find(r=>r.id===line.recordId)?.employee||''):line.name})),docketLineAction,dockets)}
     <h3>Project totals</h3><p class="muted">Includes saved draft dockets.</p>${projectQuantityTables(lines)}
     <h3>Xero draft invoice</h3><button class="alt" onclick="editOfficeJobCosting()">Edit job settings</button> <button class="alt" onclick="prepareOfficeXeroDraft(this)">Prepare Xero draft</button>
     <div id="xero-invoice-panel"></div>
