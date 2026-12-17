@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 
 const callback = 'https://swe-crew-hub.onrender.com/api/xero/callback';
 const origin = new URL(callback).origin;
-const draftContactName = 'SWE Draft – Select Customer';
+
 
 const salesAccount = '195';
 const taxType = 'OUTPUT';
@@ -183,37 +183,40 @@ export function registerXero({app,db,auth,manager,readJobCosting}) {
     const previous=db.prepare("SELECT MAX(end_day) AS through FROM xero_draft_requests WHERE job=? AND status='created'").get(costing.job.id).through;
     const dates=costing.lines.filter(line=>line.day>=costing.job.start_day&&(!previous||line.day>previous)&&
       (line.kind==='extra'||['submitted','approved'].includes(line.status))).map(line=>line.day).sort();
-    if (!dates.length) throw Error(previous?'No new eligible work after '+previous+'. Check Xero for the earlier draft.':'No submitted or approved work is available for a draft.');
+    if (!dates.length) throw Error(previous?'No new eligible work after '+previous+'. Check Xero for the earlier invoice.':'No submitted or approved work is available for an invoice.');
     const from=dates[0],to=dates.at(-1);
     const draft=buildDraft(costing,{from,to,includeExtras:true});
-    const query=new URLSearchParams({where:'Name=="'+draftContactName+'"'});
+    const customer=String(costing.job.client||'').trim();
+    if (!customer || /["\\\r\n]/.test(customer)) throw Error('Set a valid project customer before invoicing.');
+    const query=new URLSearchParams({where:'Name=="'+customer+'"'});
     const data=await accounting('Contacts?'+query);
-    const contact=data.Contacts?.find(item=>item.Name===draftContactName&&item.ContactStatus==='ACTIVE');
-    if (!contact?.ContactID) throw Error('Create the one-time Xero contact "'+draftContactName+'" and try again.');
+    const matches=(data.Contacts||[]).filter(item=>item.Name===customer&&item.ContactStatus==='ACTIVE');
+    if(matches.length!==1||!matches[0].ContactID) throw Error('Set the project customer to the exact name of one active Xero contact: '+customer);
+    const contact=matches[0];
     if (connection()?.tenant!==tenant) throw Error('The Xero organisation changed. Open the preview again.');
-    const invoice={Type:'ACCREC',Status:'DRAFT',Contact:{ContactID:contact.ContactID},
+    const invoice={Type:'ACCREC',Status:'AUTHORISED',Contact:{ContactID:contact.ContactID},
       LineAmountTypes:'Exclusive',Reference:(costing.job.name+' | '+from+' to '+to).slice(0,255),
       LineItems:draft.lines.map(line=>({Description:line.description,Quantity:line.quantity,UnitAmount:line.rate,AccountCode:salesAccount,TaxType:taxType}))};
     const proof=crypto.createHmac('sha256',key).update(JSON.stringify([req.user.id,tenant,costing.job.id,from,to,invoice])).digest('hex');
-    return {...draft,proof,invoice,tenant,from,to,job:costing.job.id,previous};
+    return {...draft,proof,invoice,tenant,from,to,job:costing.job.id,previous,customer};
   }
   app.post('/api/xero/job/:id/preview',auth,manager,handle(async(req,res)=>{
-    const {lines,excluded,proof,invoice,previous}=await preview(req);
-    res.json({lines,excluded,proof,reference:invoice.Reference,previous,totals:draftTotals(lines)});
+    const {lines,excluded,proof,invoice,previous,customer}=await preview(req);
+    res.json({lines,excluded,proof,customer,reference:invoice.Reference,previous,totals:draftTotals(lines)});
   }));
   const reserve=db.transaction((draft,id)=>{
     const existing=db.prepare('SELECT * FROM xero_draft_requests WHERE job=? AND start_day<=? AND end_day>=? AND status<>?').get(draft.job,draft.to,draft.from,'failed');
     if (existing) {
       if (existing.id===id && existing.status==='created') return existing;
       throw Error(existing.status==='created'
-        ?'This billing period overlaps an existing Xero draft '+(existing.invoice_number||'')+'.'
-        :'A previous request for this period is unresolved. Check Xero before attempting another draft.');
+        ?'This billing period overlaps an existing Xero invoice '+(existing.invoice_number||'')+'.'
+        :'A previous request for this period is unresolved. Check Xero before attempting another invoice.');
     }
     db.prepare('INSERT INTO xero_draft_requests (id,job,start_day,end_day,status) VALUES (?,?,?,?,?)').run(id,draft.job,draft.from,draft.to,'pending');
     return null;
   });
   app.post('/api/xero/job/:id/draft',auth,manager,handle(async(req,res)=>{
-    if (req.get('Origin')!==origin) throw Error('Open the live Crew Hub to create a draft.');
+    if (req.get('Origin')!==origin) throw Error('Open the live Crew Hub to create an invoice.');
     const existing=typeof req.body.proof==='string'&&db.prepare("SELECT invoice_id,invoice_number FROM xero_draft_requests WHERE id=? AND job=? AND status='created'").get(req.body.proof,Number(req.params.id));
     if (existing) return res.json({invoiceId:existing.invoice_id,invoiceNumber:existing.invoice_number});
     const draft=await preview(req);
@@ -226,15 +229,17 @@ export function registerXero({app,db,auth,manager,readJobCosting}) {
     try {
       const data=await accounting('Invoices',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':id},body:JSON.stringify({Invoices:[draft.invoice]})});
       const result=data.Invoices?.[0];
-      if (!result?.InvoiceID || result.Status!=='DRAFT' || result.HasErrors) throw Error('Xero did not confirm a draft.');
+      if (!result?.InvoiceID || result.Status!=='AUTHORISED' || result.HasErrors) throw Error('Xero did not confirm an approved invoice.');
       db.prepare("UPDATE xero_draft_requests SET status='created',invoice_id=?,invoice_number=? WHERE id=?").run(result.InvoiceID,result.InvoiceNumber||null,id);
+      const expected=draftTotals(draft.lines).total;
+      if(!Number.isFinite(result.Total)||Math.abs(result.Total-expected)>0.005) throw Error('Invoice created but total differs from preview. Open Xero to reconcile; do not create another invoice.');
       res.json({invoiceId:result.InvoiceID,invoiceNumber:result.InvoiceNumber});
     } catch (error) {
       if ([400,401,403,404,429].includes(error.status)) {
         db.prepare("DELETE FROM xero_draft_requests WHERE id=? AND status='pending'").run(id);
         throw Error(error.status===400?'Xero rejected the invoice. Check the customer, sales account and invoice lines.':error.message);
       }
-      throw Error('Xero did not confirm the draft. Check Xero before creating another invoice for this period.');
+      throw Error('Xero did not confirm the invoice. Check Xero before creating another invoice for this period.');
     }
   }));
 }
