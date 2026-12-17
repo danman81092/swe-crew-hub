@@ -1588,7 +1588,7 @@ function dailyQuantityTables(lines,editItem,dayRecords=[]){
   }
   for(const r of dayRecords)for(const day of recordedDocketDays(r))if(!days.has(day))days.set(day,[]);
   return [...days].sort(([a],[b])=>b.localeCompare(a)).map(([day,items])=>{
-    const totals=editItem?[...items.filter(item=>item.kind==='machine'||Number.isInteger(item.loadIndex)),
+    const totals=(editItem||dayRecords.length)?[...items.filter(item=>item.kind==='machine'||Number.isInteger(item.loadIndex)),
       ...jobQuantitySummary(items.filter(item=>item.kind==='material'&&!Number.isInteger(item.loadIndex)),false)]:jobQuantitySummary(items,false);
     return docketQuantityTable(dateLabel(day)||'Date unavailable',totals,editItem,dayEditButton(day,dayRecords.filter(r=>recordedDocketDays(r).includes(day)).map(r=>r.id)));
   }).join('')||'<p>No daily quantities recorded.</p>';
@@ -1604,7 +1604,7 @@ function docketRecordView(record,crewView=false){
   const d=record.data;
   const lines=docketQuantityLines(record);
   const canCorrect=!crewView&&canCorrectDocket(record);
-  const editItem=canCorrect?docketLineAction:null;
+  const editItem=canCorrect&&me.role!=='manager'?docketLineAction:null;
   return `<p><b>Project</b> ${esc(d.job)} · Week commencing ${esc(dateLabel(recWeek(record)))}</p>
     <h3>Description of works</h3><div style="white-space:pre-wrap">${esc(d.description||'Not recorded')}</div>
     ${!crewView&&canEditDocket(record)?`<button type="button" onclick="openDocket(${record.id})">Edit docket</button>`:''}
@@ -1613,7 +1613,7 @@ function docketRecordView(record,crewView=false){
     <h3>Docket totals</h3>
     ${projectQuantityTables(lines)}
     ${d.notes?`<h3>Notes</h3><p style="white-space:pre-wrap">${esc(d.notes)}</p>`:''}
-    ${crewView?'':cartageView(d.loads,canCorrect?record.id:null)+photoView(d.photos)}`;
+    ${crewView?'':cartageView(d.loads,canCorrect&&me.role!=='manager'?record.id:null)+photoView(d.photos)}`;
 }
 
 function viewRecord(id){let r=records.find(x=>x.id===id);let d=r.data;let content=r.type==='timesheet'?`<p>Total: <b>${d.days.reduce((s,x)=>s+hours(x),0).toFixed(2)} hours</b></p>${d.days.map((day,index)=>timesheetDayView(day,recWeek(r),index)).join('')}${d.signature?`<p>${d.adminCorrected?'Original employee signature — hours subsequently corrected by management':'Signed:'}</p><img style="width:100%;max-width:380px;background:white;border-radius:12px" src="${d.signature}">`:''}`:docketRecordView(r);$('#screen').innerHTML=`<section class="card"><button class="alt" onclick="go('${me.role==='manager'?(page==='approvals'?'approvals':'office'):'history'}')">← Back</button><h2>${esc(r.employee)} · ${esc(r.type)}</h2><span class="pill">${esc(r.status)}</span>${content}<div class="actions"><button class="alt" onclick="audit(${id})">View change history</button></div><div id="audit"></div></section>`}
@@ -2301,7 +2301,7 @@ function officeProjectView(name){
   const lines=dockets.flatMap(docketQuantityLines);
   const source=dockets.find(record=>['submitted','approved'].includes(record.status));
   return `<button class="alt" onclick="officeReset('jobs')">← Projects</button><h2>${esc(name)}</h2><button class="alt" onclick="officeJobSwms()">SWMS</button>
-    <h3>Daily recorded quantities</h3>${dailyQuantityTables(lines.map(line=>({...line,name:line.recordId&&(line.kind==='machine'||Number.isInteger(line.loadIndex))?line.name+' · '+(records.find(r=>r.id===line.recordId)?.employee||''):line.name})),docketLineAction,dockets)}
+    <h3>Daily recorded quantities</h3>${dailyQuantityTables(lines.map(line=>({...line,name:line.recordId&&(line.kind==='machine'||Number.isInteger(line.loadIndex))?line.name+' · '+(records.find(r=>r.id===line.recordId)?.employee||''):line.name})),null,dockets)}
     <h3>Project totals</h3><p class="muted">Includes saved draft dockets.</p>${projectQuantityTables(lines)}
     <h3>Xero draft invoice</h3><button class="alt" onclick="editOfficeJobCosting()">Edit job settings</button> <button class="alt" onclick="prepareOfficeXeroDraft(this)">Prepare Xero draft</button>
     <div id="xero-invoice-panel"></div>
