@@ -1,3 +1,4 @@
+import { registerIncidentReports } from './incident-reports.js';
 import { registerProjects } from './projects.js';
 import { registerJobSwms } from './job-swms.js';
 import { registerXero } from './xero.js';
@@ -614,6 +615,7 @@ app.post('/api/costing/approve-docket/:id',auth,manager,(req,res)=>{
 const createProject = registerProjects({app,db,auth,manager,fail,docketQuantities,renameCatalogProject});
 registerJobSwms({app,db,auth,manager,fail,validFormPdf,createProject});
 registerXero({app,db,auth,manager,readJobCosting});
+registerIncidentReports({app,db,auth,manager,fail});
 
 
 db.exec("CREATE TABLE IF NOT EXISTS equipment_costs(equipment_id INTEGER PRIMARY KEY,data TEXT NOT NULL)");
